@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-03（`play-integrity` 功能：替錢包解開 Play Integrity 權杖並驗證 Google 簽章，`/info` 只公布驗證金鑰雜湊，zkPassport 轉送也帶權杖內容，錢包子模組指到錢包 PR 分支，合併後改指 main；`tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
+最後更新：2026-12-03（`play-integrity` 功能：替錢包解開 Play Integrity 權杖並驗證 Google 簽章，`/info` 只公布驗證金鑰雜湊，zkPassport 轉送也帶權杖內容，錢包子模組指到錢包 main（含錢包 PR #205）；`tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能與部署步驟，[DESIGN.md](DESIGN.md) 只寫設計與理由，兩者都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
