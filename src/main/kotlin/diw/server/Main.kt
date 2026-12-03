@@ -61,7 +61,7 @@ private val log = LoggerFactory.getLogger("diw.server")
 val serverVersion: String = ServerConfig::class.java.`package`?.implementationVersion ?: "dev"
 
 /** Features whose work runs in the native library. */
-private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEATURE_OPRF, ServerConfig.FEATURE_ZKPASSPORT)
+private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEATURE_OPRF, ServerConfig.FEATURE_ZKPASSPORT, ServerConfig.FEATURE_PLAY_INTEGRITY)
 
 /**
  * Loads the native library (the configured native_library, else the bundled variant that suits this host) and
@@ -181,6 +181,14 @@ class Server(
     val oprf: OprfHost? = if (ServerConfig.FEATURE_OPRF !in config.features) null else
         OprfHost(config.oprfKey!!, config.oprfKeyId, config.oprf)
 
+    /** Play Integrity for zkPassport's Android FaceMatch circuits; the project number and keys come from platform secrets. */
+    val integrity: IntegrityHost? = config.playIntegrity?.let {
+        IntegrityHost(
+            IntegrityHost.decryptionKey(it.decryptionKey)!!, IntegrityHost.verificationKey(it.verificationKey)!!, it.cloudProject,
+            config.playIntegrityPackage, config.playIntegrityLimits,
+        )
+    }
+
     /** The OpenID4VP mailbox for phone verifiers; requests and encrypted responses stay in memory. */
     val oid4vp: Oid4vpMailboxHost? = if (ServerConfig.FEATURE_OID4VP !in config.features) null else
         Oid4vpMailboxHost(config.publicUrl, config.oid4vp)
@@ -237,10 +245,11 @@ class Server(
     val zkPassportPairing: ZkPassportPairing? = if (zkPassport != null && config.zkPassportPairing) ZkPassportPairing(config.publicUrl, zkPassportCertificateSha256) else null
 
     /**
-     * Whether every enabled feature can run: zktls needs TLSNotary, oprf the OPRF and zkpassport UltraHonk in the
-     * native library.
+     * Whether every enabled feature can run: zktls needs TLSNotary, oprf the OPRF, zkpassport UltraHonk and
+     * play-integrity the key hash from the native library.
      */
-    val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (zkPassport == null || ultraHonk)
+    val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (zkPassport == null || ultraHonk) &&
+        (integrity == null || integrity.keyHash != null)
 
     val verifier: TwdiwVerifier? = if (ServerConfig.FEATURE_VERIFIER !in config.features) null else TwdiwVerifier(
         config.publicUrl, config.verifier, config.verifierName,
@@ -277,6 +286,7 @@ class Server(
         oid4vp?.start(scope)
         if (zkTls != null && !tlsn) log.warn("The zktls feature is set but the native library has no TLSNotary backend")
         if (oprf != null && oprf.publicKey == null) log.warn("The oprf feature is set but the native library has no OPRF")
+        if (integrity != null && integrity.keyHash == null) log.warn("The play-integrity feature is set but the native library cannot hash its key")
         zkPassport?.let { host ->
             host.start(scope)
             if (!ultraHonk) log.warn("The zkpassport feature is set but the native library has no UltraHonk prover")
@@ -345,6 +355,10 @@ fun Application.module(server: Server) {
                 server.twFido?.let { put("twfido", buildJsonObject { put("environment", it.environment.name) }) }
                 // The OPRF key verifiers accept salted identifiers under (its hash is the circuits' oprf_pk_hash).
                 server.oprf?.publicKey?.let { pk -> put("oprf", buildJsonObject { put("keyId", server.oprf.keyId); put("pk", pk) }) }
+                // The app and key hash verifiers accept zkPassport's Android FaceMatch under; the key itself stays private.
+                server.integrity?.keyHash?.let { hash ->
+                    put("playIntegrity", buildJsonObject { put("appId", server.integrity.packageName); put("keyHash", hash) })
+                }
                 // Whether this server can prove zkPassport requests for its owner's wallet (DESIGN 3.9).
                 server.zkPassport?.let {
                     put("zkpassport", buildJsonObject {
@@ -373,6 +387,7 @@ fun Application.module(server: Server) {
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }
         server.oprf?.let { oprfRoutes(it, server.config.oprfTokenHashes) }
+        server.integrity?.let { integrityRoutes(it, server.config.playIntegrityTokenHashes) }
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
         server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs) }
     }

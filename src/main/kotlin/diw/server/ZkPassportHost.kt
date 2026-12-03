@@ -4,6 +4,7 @@ import diw.wallet.core.util.DiwJson
 import diw.wallet.core.zkpassport.ZkPassportFaceMatchAttestation
 import diw.wallet.core.zkpassport.ZkPassportFaceMatchEvidence
 import diw.wallet.core.zkpassport.ZkPassportProver
+import diw.wallet.core.zkpassport.ZkPassportPlayIntegrity
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.header
@@ -187,7 +188,8 @@ class ZkPassportHost(
 
     /**
      * The face comparison the wallet made and signed on the phone (`{strict, app_id, chain?, client_data?, signature?,
-     * signer_digest?}`); without the attestation fields it is the self-declared kind. Only sizes are checked here:
+     * signer_digest?, integrity_payload?, integrity_signature?, integrity_key?}`); without the attestation fields it
+     * is the self-declared kind, and with a Play Integrity token as well zkPassport's Android kind. Only sizes are checked here:
      * the native library parses the chain and the circuit proves the rest.
      */
     private fun faceMatch(o: JsonObject): ZkPassportFaceMatchEvidence? {
@@ -204,7 +206,17 @@ class ZkPassportHost(
         val clientData = bytes(text("client_data"), MAX_CLIENT_DATA) ?: return null
         val signature = bytes(text("signature"), MAX_SIGNATURE) ?: return null
         val digest = text("signer_digest")?.takeIf { DIGEST.matches(it) } ?: return null
-        return ZkPassportFaceMatchEvidence(strict, appId, ZkPassportFaceMatchAttestation(clientData, chain, signature, digest))
+        val integrity = listOf("integrity_payload", "integrity_signature", "integrity_key").filter { o[it] != null }
+        val play = when (integrity.size) {
+            0 -> null
+            3 -> ZkPassportPlayIntegrity(
+                bytes(text("integrity_payload"), MAX_INTEGRITY_PAYLOAD) ?: return null,
+                bytes(text("integrity_signature"), 64)?.takeIf { it.size == 64 } ?: return null,
+                bytes(text("integrity_key"), 64)?.takeIf { it.size == 64 } ?: return null,
+            )
+            else -> return null
+        }
+        return ZkPassportFaceMatchEvidence(strict, appId, ZkPassportFaceMatchAttestation(clientData, chain, signature, digest), play)
     }
 
     private fun progress(p: ZkPassportProver.Progress): JsonObject = buildJsonObject {
@@ -241,6 +253,7 @@ class ZkPassportHost(
         private const val MAX_CHAIN = 8
         private const val MAX_CERTIFICATE = 8 shl 10
         private const val MAX_CLIENT_DATA = 1 shl 10
+        private const val MAX_INTEGRITY_PAYLOAD = 1 shl 10
         private const val MAX_SIGNATURE = 1 shl 10
         private val APP_ID = Regex("^[A-Za-z0-9._-]{1,100}$")
         private val DIGEST = Regex("^[0-9A-Fa-f]{64}$")

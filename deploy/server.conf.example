@@ -130,6 +130,22 @@ DIW_PUBLIC_URL=https://diw.example.org
 # Evaluations in all per hour. Default: 2000.
 # DIW_OPRF_TOTAL=2000
 
+# --- Play Integrity for zkPassport's Android FaceMatch circuits (features=play-integrity) ---
+# Google Cloud project number linked to the app in Play Console; required with play-integrity. Secret.
+# DIW_PLAY_INTEGRITY_CLOUD_PROJECT=
+# Response decryption key from Play Console (base64); required with play-integrity. Secret.
+# DIW_PLAY_INTEGRITY_DECRYPTION_KEY=
+# Response verification key from Play Console (base64); required with play-integrity. Secret.
+# DIW_PLAY_INTEGRITY_VERIFICATION_KEY=
+# Package name of the app the tokens are for. Default: diw.wallet.app.
+# DIW_PLAY_INTEGRITY_PACKAGE=diw.wallet.app
+# SHA-256 of the tokens that may use Play Integrity; defaults to zktls_token_sha256.
+# DIW_PLAY_INTEGRITY_TOKEN_SHA256=
+# Tokens decoded for one client address per hour. Default: 20.
+# DIW_PLAY_INTEGRITY_PER_ADDRESS=20
+# Tokens decoded in all per hour. Default: 2000.
+# DIW_PLAY_INTEGRITY_TOTAL=2000
+
 # --- OpenID4VP mailbox for phone verifiers (features=oid4vp) ---
 # SHA-256 of the tokens that may open mailbox sessions; defaults to zktls_token_sha256.
 # DIW_OID4VP_TOKEN_SHA256=
