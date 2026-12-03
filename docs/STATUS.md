@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-11-27（`tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
+最後更新：2026-12-03（Kotlin 2.5.0、Gradle 9.9.3；錢包子模組帶入 TLSNotary v0.1.0-beta.1（查驗方限制轉錄承諾範圍的安全修正、GHASH 位元組順序修正，與 alpha 版的錢包不互通，查驗主機與錢包須同時更新）與 C2PA 2.5 驗證；2026-11-27 `tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能與部署步驟，[DESIGN.md](DESIGN.md) 只寫設計與理由，兩者都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -83,8 +83,8 @@
 
 | 項目 | 版本 |
 |---|---|
-| Kotlin、Ktor（CIO）、coroutines、serialization | 2.4.21、3.6.2、1.11.0、1.13.0 |
-| Gradle、GraalVM 建置外掛 | 9.9.2（錢包的 AGP 9.5 需要 Gradle 9）、0.11.5 |
+| Kotlin、Ktor（CIO）、coroutines、serialization | 2.5.0、3.6.2、1.11.0、1.13.0 |
+| Gradle、GraalVM 建置外掛 | 9.9.3（錢包的 AGP 9.5 需要 Gradle 9）、0.11.5 |
 | Bouncy Castle | 1.87（與錢包相同） |
 | JDK | 21（jlink 執行環境）；原生執行檔用 GraalVM Community 25 |
 | 錢包 `core` 與原生程式庫 | submodule `wallet/` 釘選的 commit |
