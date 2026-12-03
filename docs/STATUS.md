@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-11-27（`tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
+最後更新：2026-12-03（`play-integrity` 功能：替錢包解開 Play Integrity 權杖並驗證 Google 簽章，`/info` 只公布驗證金鑰雜湊，zkPassport 轉送也帶權杖內容，錢包子模組指到錢包 main（含錢包 PR #205）；`tools/windows-sign.ps1` 改為簽署 Windows 原生證明器資料夾內（含子資料夾）所有未簽章的 .exe 與 .dll，簽完確認沒有遺漏；2026-11-26 Gradle 9.9.2、Ktor 3.6.2、serialization 1.13.0、Bouncy Castle 1.87、GraalVM 建置外掛 0.11.5，錢包子模組更新到錢包 main 94b0952；main 到 PR #49）。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能與部署步驟，[DESIGN.md](DESIGN.md) 只寫設計與理由，兩者都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -10,10 +10,10 @@
 
 - 版本線 `0.5`（[version.properties](../version.properties)，與錢包相同的規則：修訂號是之後的 commit 數）。上一個標籤是 `v0.4.1`（2026-11-15，當時發行檔仍叫 `diw-server-0.1.0.tar`）；之後的穩定版由 `Stable release` workflow 發佈，發行檔名與標籤一致，見 [fork-setup.md](fork-setup.md) 第 3 節；workflow 已在 main，還沒有發過 0.5 的穩定版。
 - 里程碑 S1 到 S3（中繼、zkTLS 查驗主機、發行檔與四種部署方式）的程式與自動測試都已完成；S4（zkPDF 證明器）沒有做。
-- S3 之後加入的可選功能都已在 main：Bonds 年齡查驗主機、網頁查驗端、行動自然人憑證簽署、信任聯盟、本專案 OPRF、自己的 zkPassport 證明器、臨時證明器、GraalVM 原生執行檔（實驗）；OpenID4VP 轉送信箱在錢包 P5 的 PR 中（見第 4 節）。
+- S3 之後加入的可選功能都已在 main：Bonds 年齡查驗主機、網頁查驗端、行動自然人憑證簽署、信任聯盟、本專案 OPRF、Play Integrity、自己的 zkPassport 證明器、臨時證明器、GraalVM 原生執行檔（實驗）；OpenID4VP 轉送信箱在錢包 P5 的 PR 中（見第 4 節）。
 - 沒有任何一種部署方式有實機驗收紀錄，見第 4 節。
 - 錢包以 git submodule 釘選在 `wallet/`，釘的是錢包 main 上的 commit（錢包 PR #173 的工具鏈升級：錢包改用 AGP 9.5 與 Gradle 9，服務端引入錢包建置，所以兩邊的 Gradle 要一起升到 9.x）。
-- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`bonds_age_verify` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。
+- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。
 
 ## 2. 功能狀態
 
@@ -28,6 +28,7 @@
 | 行動自然人憑證簽署 `/twfido/sign` | `twfido` | 可用；沒有以真實 SP 帳號驗收 | `TwFidoHostTest`（本機模擬的內政部服務） | 需要內政部核發的 SP 帳號 |
 | 信任聯盟（OpenID Federation 1.0） | `federation` | 可用 | `FederationTest` | 可當下級，也可當上級 |
 | 本專案 OPRF `/oprf/v1/*` | `oprf` | 可用 | `OprfHostTest` | 需要含 `oprf` 的原生程式庫 |
+| Play Integrity `/integrity/v1/*`（zkPassport 官方 Android 人臉比對電路的平台完整性等級） | `play-integrity` | 可用，未以實機權杖驗證 | `IntegrityHostTest` | Cloud 專案編號與兩把金鑰只放 secret，`/info` 只列金鑰雜湊；需要原生程式庫算雜湊；使用者要在 Play Console 下載回應加密金鑰並設定 |
 | 自己的 zkPassport 證明器 `/zkpassport/v1/jobs` | `zkpassport` | 可用 | `ZkPassportHostTest`、`ZkPassportClientInteropTest` | 需要含 `zkpdf` 的原生程式庫；1 GB 主機可能不夠；本專案 FaceMatch（手機比對並簽署後轉送）的金鑰證明版電路由錢包 release `zkpassport-facematch-v1` 提供（2026-11-15 已發佈） |
 | OpenID4VP 轉送信箱 `/oid4vp/v1/*` | `oid4vp` | 可用 | `Oid4vpMailboxTest`（以錢包 core 的用戶端對路由） | 手機查驗方的線上查驗；只轉存加密回應。不含在 `relay` 裡，P5 以前設定的服務端要在 `features` 加上 `oid4vp`（需要 `oid4vp_token_sha256` 或 `zktls_token_sha256`），否則錢包的「經服務端轉送」會被拒（錢包現在會先讀 `/info` 並說明） |
 | 臨時證明器 `diw-server prover` | 指令 | 可用 | `ZkPassportPairingTest` | 內網限定、一次性 QR 配對 |

@@ -21,6 +21,7 @@
 - **行動自然人憑證簽署**（`/twfido/sign`，可選，`features` 加 `twfido`）：以這台服務端的 SP 帳號向內政部要求行動自然人憑證簽署，SP 金鑰只放在服務端，不必放進 App。需要內政部核發的 SP 帳號；建立簽署需要存取權杖，避免被用來對任意身分證號推播。服務端看得到身分證號與要簽的位元組（不含文件），只放在記憶體、不寫入 log；簽章由錢包自行驗證。
 - **信任聯盟**（`/.well-known/openid-federation`，可選，`features` 加 `federation`）：以 OpenID Federation 1.0 發佈這台服務端的 Entity Configuration，在 `diw_wallet_server` 中繼資料中列出簽章根憑證指紋、網頁查驗端 DID、功能與設定摘要。錢包信任該聯盟的 Trust Anchor 時，加入服務端就不必再逐字比對指紋。設定 `federation_subordinates_file` 時，這台服務端也能當上級（Intermediate 或 Trust Anchor），提供 `/federation/fetch` 與 `/federation/list`。
 - **本專案 OPRF**（`/oprf/v1/*`，可選，`features` 加 `oprf`）：錢包以 zkPassport 電路產生「加鹽唯一識別碼」時使用的單一金鑰 OPRF（錢包 `docs/design/zkpassport.md` 5.5）。服務端只看到盲化後的點，看不到護照資料或私密 nullifier；金鑰只放在 secret，公鑰列在 `/oprf/v1/key` 與 `/info`。回答需要存取權杖，每個位址每小時有次數上限。需要含 `oprf` 的原生程式庫（錢包原生建置的 `zkpdf` 會一併開啟），否則 `/healthz` 回 503。
+- **Play Integrity**（`/integrity/v1/*`，可選，`features` 加 `play-integrity`）：錢包回應要求「平台完整性」人臉比對的 zkPassport 請求時，以 zkPassport 的官方 Android 電路證明 App 與裝置的 Play Integrity 結果（錢包 `docs/design/zkpassport.md` 5.5）。錢包以存取權杖從 `/integrity/v1/config` 取得 Cloud 專案編號、向 Google 要求綁定聲明的權杖，再交給 `/integrity/v1/decode` 解開（A256KW、A256GCM）並驗證 Google 的 ES256 簽章、套件名稱與時間。專案編號與兩把金鑰只放在 secret；`/info` 只列出套件名稱與驗證金鑰的雜湊（`playIntegrity.keyHash`），本錢包的查驗端以它核對。需要原生程式庫算雜湊，否則 `/healthz` 回 503。
 - **自己的 zkPassport 證明器**（`/zkpassport/v1/jobs`，可選，`features` 加 `zkpassport`）：手機較慢或記憶體不足時，錢包把護照晶片的 SOD 與 DG1（不含照片 DG2）送到使用者自己的服務端產生 zkPassport 回應證明，再由手機送出。只接受持有專用權杖的請求（`zkpassport_token_sha256`，不沿用也不可等於可能分享出去的 zkTLS 權杖）；晶片資料與結果只放在記憶體，結果讀取一次即刪除，未讀取的 10 分鐘後刪除。一次證明一個，需要含 `zkpdf` 的原生程式庫（UltraHonk），否則 `/healthz` 回 503；記憶體高峰視護照簽章演算法而定，1 GB 主機可能不夠。建議與分享給他人的正式服務端分開，另跑一個只開 `zkpassport` 的實例。
 - **臨時證明器**（`diw-server prover`）：不需設定檔與權杖，在家用電腦執行後印出一次性的 QR Code，錢包掃描即可在同一個內網使用上面的證明器。只回應內網位址，以每次啟動新產生、由配對碼釘選的憑證走 TLS（手機正式版不允許內網明文 HTTP），配對碼用過一次即失效，之後的請求另以配對時導出的金鑰封裝並防止重送；關閉程式即結束。
 - **OpenID4VP 轉送信箱**（`/oid4vp/v1/*`，可選，`features` 加 `oid4vp`）：手機當查驗方做線上查驗時，代收持卡人錢包取得請求與送出回應的網址。回應是以查驗方手機的金鑰加密的 JWE，服務端只轉存密文；回應被取走一次即刪除，未取走的 10 分鐘後刪除，全部只在記憶體。開工作階段需要存取權杖（`DIW_OID4VP_TOKEN_SHA256`，未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`）。
@@ -186,7 +187,7 @@ java -jar diw-server-<版本>-all.jar prover   # jar 版
 
 ### 小型或較舊的主機（原生證明程式庫）
 
-只有 `zktls`、`oprf`、`zkpassport` 與 `bonds_age_verify=true` 會載入原生證明程式庫；只開 `relay`、`verifier`、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
+只有 `zktls`、`oprf`、`zkpassport`、`play-integrity` 與 `bonds_age_verify=true` 會載入原生證明程式庫；只開 `relay`、`verifier`、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
 
 | 程式庫 | 內容 | 需求 |
 | --- | --- | --- |
@@ -223,6 +224,7 @@ CI 另外以 GraalVM native-image 建出原生執行檔：Release 的 `diw-serve
 - 存取權杖：設定只存 SHA-256（`DIW_ZKTLS_TOKEN_SHA256`，可用逗號列多個，方便輪換）。權杖本身交給要使用這台主機的人，填進錢包，或由錢包「分享設定」時勾選一併分享。
 - 行動自然人憑證 SP（`twfido`）：`DIW_TWFIDO_SERVICE_ID` 與 `DIW_TWFIDO_AES_KEY`（內政部核發，AES 金鑰為 base64 的 32 位元組）、`DIW_TWFIDO_TOKEN_SHA256`（未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`；錢包只填一個權杖，兩者都要含錢包用的那個），測試帳號另設 `DIW_TWFIDO_ENVIRONMENT=uat`。AES 金鑰和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。
 - OPRF 金鑰（`oprf`）：`diw-server oprf-keygen` 印出新金鑰（`DIW_OPRF_KEY=0x…`，有原生 OPRF 時一併印出公鑰），和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。`DIW_OPRF_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。換鑰時改 `DIW_OPRF_KEY_ID`；換鑰後所有加鹽識別碼都會改變，舊的不再對得上。
+- Play Integrity（`play-integrity`）：在 Play Console「Play Integrity API」的傳統要求選擇自行管理回應加密金鑰，下載後把解密金鑰與驗證金鑰（都是 base64）及連結的 Cloud 專案編號設為 `DIW_PLAY_INTEGRITY_DECRYPTION_KEY`、`DIW_PLAY_INTEGRITY_VERIFICATION_KEY`、`DIW_PLAY_INTEGRITY_CLOUD_PROJECT`（步驟見錢包 `docs/google-play.md` 3.2）。三個值都只放 secret，不要提交；套件名稱不是 `diw.wallet.app` 時設 `DIW_PLAY_INTEGRITY_PACKAGE`。`DIW_PLAY_INTEGRITY_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。
 - 金鑰、權杖與憑證從不寫入 log。
 
 ### 錢包端
