@@ -69,6 +69,7 @@ CI 產生的 Windows 檔案沒有 Authenticode 簽章。程式碼簽章憑證只
 這些不屬於 repo，每個部署各自產生，放在 `server.conf` 或平台的 secret，不要提交：
 
 - 簽章金鑰（`zktls`）、查驗端金鑰（`verifier`）、聯盟金鑰（`federation`）、OPRF 金鑰（`oprf`）。
+- Play Integrity 的 Cloud 專案編號、回應解密金鑰與驗證金鑰（`play-integrity`）：取自你自己 App 的 Play Console，fork 換了套件名稱時同時設 `DIW_PLAY_INTEGRITY_PACKAGE`。
 - 存取權杖的 SHA-256（`DIW_ZKTLS_TOKEN_SHA256`、`DIW_ZKPASSPORT_TOKEN_SHA256` 等）。
 - 行動自然人憑證的 SP 帳號（`twfido`）：向內政部申請自己的，不可使用他人的。
 

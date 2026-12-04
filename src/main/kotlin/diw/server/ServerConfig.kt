@@ -16,6 +16,11 @@ data class RelayLimits(
     val perAddress: Int = 8,
 )
 
+/** The Play Integrity settings of the owner's app, all platform secrets; [toString] never shows them. */
+class PlayIntegrity(val cloudProject: String, val decryptionKey: String, val verificationKey: String) {
+    override fun toString() = "PlayIntegrity(<set>)"
+}
+
 /**
  * Where the server runs, named by the image or unit in DIW_PLATFORM. A platform only changes defaults of the
  * deployment keys (how and where it listens and keeps data); the service settings come from the same file on every
@@ -92,6 +97,13 @@ data class ServerConfig(
     /** SHA-256 of the tokens that may ask for an evaluation; defaults to the zkTLS tokens. */
     val oprfTokenHashes: List<ByteArray> = emptyList(),
     val oprf: OprfLimits = OprfLimits(),
+    /** The Play Integrity settings of the owner's app (platform secrets); required with the play-integrity feature. */
+    val playIntegrity: PlayIntegrity? = null,
+    /** The package name the Play Integrity tokens must be for. */
+    val playIntegrityPackage: String = DEFAULT_PACKAGE,
+    /** SHA-256 of the tokens that may use Play Integrity; defaults to the zkTLS tokens. */
+    val playIntegrityTokenHashes: List<ByteArray> = emptyList(),
+    val playIntegrityLimits: IntegrityLimits = IntegrityLimits(),
     /** SHA-256 of the tokens that may open OpenID4VP mailbox sessions; defaults to the zkTLS tokens. */
     val oid4vpTokenHashes: List<ByteArray> = emptyList(),
     val oid4vp: MailboxLimits = MailboxLimits(),
@@ -178,6 +190,13 @@ data class ServerConfig(
             "oprf_token_sha256" to hex(oprfTokenHashes),
             "oprf_per_address" to oprf.perAddress.toString(),
             "oprf_total" to oprf.total.toString(),
+            "play_integrity_cloud_project" to secret(playIntegrity?.cloudProject),
+            "play_integrity_decryption_key" to secret(playIntegrity?.decryptionKey),
+            "play_integrity_verification_key" to secret(playIntegrity?.verificationKey),
+            "play_integrity_package" to playIntegrityPackage,
+            "play_integrity_token_sha256" to hex(playIntegrityTokenHashes),
+            "play_integrity_per_address" to playIntegrityLimits.perAddress.toString(),
+            "play_integrity_total" to playIntegrityLimits.total.toString(),
             "oid4vp_token_sha256" to hex(oid4vpTokenHashes),
             "oid4vp_max_sessions" to oid4vp.maxSessions.toString(),
             "oid4vp_per_address" to oid4vp.perAddress.toString(),
@@ -211,11 +230,13 @@ data class ServerConfig(
         const val FEATURE_OPRF = "oprf"
         const val FEATURE_ZKPASSPORT = "zkpassport"
         const val FEATURE_OID4VP = "oid4vp"
+        const val FEATURE_PLAY_INTEGRITY = "play-integrity"
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
-            FEATURE_ZKPASSPORT, FEATURE_OID4VP,
+            FEATURE_ZKPASSPORT, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
         )
         const val DEFAULT_FILE = "/etc/diw-server/server.conf"
+        const val DEFAULT_PACKAGE = "diw.wallet.app"
         const val DEFAULT_VERIFIER_NAME = "DIW 網頁查驗"
         const val SECRET_SET = "<set>"
         val KEYS: Set<String> get() = ConfigKeys.names
@@ -332,6 +353,24 @@ data class ServerConfig(
                 require(oprfKey != null && OprfHost.validKey(oprfKey)) { "The oprf feature needs oprf_key (diw-server oprf-keygen prints one)" }
                 require(oprfTokens.isNotEmpty()) { "The oprf feature needs oprf_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
             }
+            val integrityTokens = hashes("play_integrity_token_sha256").ifEmpty { tokenHashes }
+            val integrityPackage = str("play_integrity_package") ?: DEFAULT_PACKAGE
+            require(IntegrityHost.validPackage(integrityPackage)) { "play_integrity_package must be an Android package name" }
+            val integrity = if (FEATURE_PLAY_INTEGRITY !in features) null else {
+                // Checked here so a wrong value stops the start; the values themselves are never printed.
+                val project = str("play_integrity_cloud_project")
+                val decryption = str("play_integrity_decryption_key")
+                val verification = str("play_integrity_verification_key")
+                require(project != null && IntegrityHost.validProject(project)) { "The play-integrity feature needs play_integrity_cloud_project (the Cloud project number)" }
+                require(decryption != null && IntegrityHost.decryptionKey(decryption) != null) {
+                    "The play-integrity feature needs play_integrity_decryption_key (Play Console response decryption key, base64)"
+                }
+                require(verification != null && IntegrityHost.verificationKey(verification) != null) {
+                    "The play-integrity feature needs play_integrity_verification_key (Play Console response verification key, base64)"
+                }
+                require(integrityTokens.isNotEmpty()) { "The play-integrity feature needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
+                PlayIntegrity(project.trim(), decryption.trim(), verification.trim())
+            }
             val oid4vpTokens = hashes("oid4vp_token_sha256").ifEmpty { tokenHashes }
             if (FEATURE_OID4VP in features) {
                 require(oid4vpTokens.isNotEmpty()) { "The oid4vp feature needs oid4vp_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
@@ -424,6 +463,13 @@ data class ServerConfig(
                 oprf = OprfLimits(
                     perAddress = int("oprf_per_address", 20, 1..10_000),
                     total = int("oprf_total", 2000, 1..1_000_000),
+                ),
+                playIntegrity = integrity,
+                playIntegrityPackage = integrityPackage,
+                playIntegrityTokenHashes = integrityTokens,
+                playIntegrityLimits = IntegrityLimits(
+                    perAddress = int("play_integrity_per_address", 20, 1..10_000),
+                    total = int("play_integrity_total", 2000, 1..1_000_000),
                 ),
                 oid4vpTokenHashes = oid4vpTokens,
                 oid4vp = MailboxLimits(
