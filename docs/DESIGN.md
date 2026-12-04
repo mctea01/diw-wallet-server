@@ -18,6 +18,7 @@
 | Bonds 年齡查驗主機 | v1（可選） | `/api/zkp/*`，與 Bonds 查驗網站相同；預設只轉送，由查驗方手機驗證，可設定在主機驗證 | 轉送可；主機驗證不可（需載入 432 MB 驗證金鑰） |
 | 行動自然人憑證簽署 | v1（可選） | `/twfido/sign`，以服務端的 SP 帳號向內政部要求簽署，SP 金鑰不放進 App | 可 |
 | 本專案 OPRF | v1（可選） | `/oprf/v1/key`、`/oprf/v1/evaluate`，zkPassport 加鹽唯一識別碼的單一金鑰 OPRF，金鑰不放進 App | 可（每次評估為一次純量乘法與證明） |
+| Play Integrity | v1（可選） | `/integrity/v1/config`、`/integrity/v1/decode`，替自己的錢包解開 Play Integrity 權杖，供 zkPassport 人臉比對的平台完整性等級；金鑰不放進 App | 可（相容版原生程式庫即可） |
 | 自己的 zkPassport 證明器 | v1（可選） | `/zkpassport/v1/jobs`，替使用者自己的錢包產生 zkPassport 回應證明；主機會看到 SOD 與 DG1（不含照片） | 不保證，記憶體高峰視 DSC 簽章演算法而定 |
 | 臨時證明器 | v1（可選） | `diw-server prover`，內網限定、一次性 QR 配對、釘選憑證的 TLS 加上封裝，不需設定檔與權杖 | 同上 |
 | 信任聯盟 | v1（可選） | `/.well-known/openid-federation`，OpenID Federation 1.0 的 Entity Configuration；可當上級（`/federation/fetch`、`/federation/list`） | 可 |
@@ -28,7 +29,7 @@
 - 不用 Rust 重寫：zkTLS 查驗、描述檔檢查與回執簽發都在錢包的 `core`（`ZkTlsVerification`、`ZkTlsCheck`、`WebProofCredentials`）。重寫一份會讓兩邊的協定逐漸分歧。
 - `core` 的引用方式：錢包 repo 以 git submodule 釘選在指定 commit，用 Gradle composite build 建置。升級時改 submodule 指標，CI 驗證通過才發佈。
 - 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5`）。VPS 不編譯 Rust。
-- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`bonds_age_verify`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
+- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
 - 建置需要 Android SDK：錢包的 `core` 是含 Android 目標的 Kotlin Multiplatform 函式庫，composite build 會一併設定。只在 CI 與開發機需要，執行環境不需要。
 - 容器映像只放建好的發行檔（`./gradlew installDist`），不在映像內編譯。
 
@@ -205,6 +206,20 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 工作階段識別碼與秘密各為 32 bytes 亂數；秘密只存 SHA-256。`request_uri` 與 `response_uri` 不需權杖（持卡人的錢包不會有），靠識別碼不可猜測與只收一份回應保護。
 - 限制：同時 `oid4vp_max_sessions`（預設 64）、每個位址 `oid4vp_per_address`（預設 8），請求與回應合計最多 `oid4vp_max_stored_mb`（預設 32 MB），超過回 429 或 503。開工作階段的權杖為 `oid4vp_token_sha256`，未設定時沿用 `zktls_token_sha256`（錢包只填一個權杖）。
 
+### 3.12 Play Integrity（`play-integrity`）
+
+2026-11-28 使用者決定（錢包 `docs/design/zkpassport.md` 5.5）：人臉比對的最高等級用 zkPassport 官方 Android 電路，但以本 App 的身分與本專案的 Play Integrity 金鑰證明，只有本錢包的查驗端接受。Cloud 專案編號、回應解密金鑰與驗證金鑰都是 secret，不進 repo、不寫進 APK。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/integrity/v1/config` | 需 `Authorization: Bearer <權杖>`；回 `{cloud_project, package_name}`，錢包以它送傳統要求 |
+| POST | `/integrity/v1/decode` | 需 `Bearer <權杖>`；JSON `{token}`，回 `{payload, signature, key}`（base64），即電路要證明的簽署內容、簽章與驗證公鑰座標 |
+
+- 權杖為 JWE（A256KW、A256GCM）包住 JWS（ES256）。服務端以解密金鑰解開，以驗證金鑰核對 Google 的簽章；JWS 標頭必須是 `{"alg":"ES256"}`（電路以這個標頭重組簽署內容），套件名稱須相符，時間戳須在 15 分鐘內，內容最多 1024 位元組（電路欄位上限）。不符時回 400 與原因碼（`integrity_token`、`integrity_signature`、`integrity_header`、`integrity_package`、`integrity_stale`、`integrity_size`）。
+- 公開的 `/info` 只列 `playIntegrity: {appId, keyHash}`：`keyHash` 是驗證公鑰的 `poseidon2_hash_packed`（電路的完整性公鑰雜湊），查驗端以它核對證明。專案編號與公鑰本身只給持權杖的錢包。
+- 雜湊由原生程式庫的 `zkpassport_integrity_key_hash` 計算，只需要 `oprf` 功能，相容版即可；程式庫算不出來時啟動紀錄警告、`/healthz` 回 503，`/info` 不列 `playIntegrity`。
+- 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`），每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
+
 ## 4. 金鑰與信任
 
 - 簽章金鑰：P-256，用來簽查驗請求（`x5c`）與網頁證明回執。憑證鏈為自簽根加葉憑證（葉憑證的 dNSName 為 `public_url` 的主機），效期 20 年；整份存成一個 PEM（私鑰後接葉憑證與根）。
@@ -225,6 +240,8 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 錢包端的解析沿用 `core` 的 `FederationResolver`（與 OpenID4VP 的 `openid_federation:` 查驗方相同）；測試以兩台服務端（下級與 Trust Anchor）互相解析。
 
 ## 5. 部署
+
+操作步驟見 [deploy.md](deploy.md)，各功能的設定見 [configuration.md](configuration.md)；本節只寫設計與理由。
 
 自架主機時 TLS 由 Caddy 自動處理：自動申請與更新 Let's Encrypt 憑證、自動轉址 HTTPS、代理 WebSocket。不需要互動式 console。部署方式有四種：容器、不用容器、Cloud Run、Cloudflare Containers。
 

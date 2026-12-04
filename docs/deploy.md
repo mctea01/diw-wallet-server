@@ -1,0 +1,194 @@
+# 部署
+
+性質：現行。怎麼把服務端跑起來；各功能要設哪些值、哪些是 secret 見 [configuration.md](configuration.md)，設計與理由見 [DESIGN.md](DESIGN.md) 第 5 節，部署驗收的進度見 [STATUS.md](STATUS.md)。
+
+## 0. 選哪一種
+
+| 方式 | 適合 | 原生證明程式庫 | 磁碟 | 費用 |
+|---|---|---|---|---|
+| 容器（compose 加 Caddy） | 有一台 VPS，想一行指令更新 | 映像內建完整版（需 CPU 支援 x86-64-v2） | 保存 | 主機費用 |
+| systemd（不用容器） | 小型或較舊的 VPS、不想裝 Docker | 發行檔內附完整版與相容版，自動選擇 | 保存 | 主機費用 |
+| Google Cloud Run | 沒有主機、用量少 | 映像內建完整版 | 不保存，金鑰放設定 | 用量計費，個人用量通常免費 |
+| Cloudflare Containers | 已在用 Cloudflare | 映像內建完整版 | 不保存，金鑰放設定 | Workers Paid 每月 5 美元起 |
+| 臨時證明器 `diw-server prover` | 只想在家用電腦替自己的手機產生 zkPassport 證明 | 內建 | 不需要 | 無 |
+
+1 GB 的 VPS 用相容版也能跑中繼、zkTLS 查驗主機、OPRF、Play Integrity、網頁查驗端與 OpenID4VP 轉送信箱；只有 zkPassport 證明器與 zkPDF 需要完整版與較大的記憶體（第 7 節）。
+
+## 1. 需求
+
+
+- 一個網域，DNS 已指向主機（Cloud Run、Cloudflare 可用平台提供的網址）。
+- 對外開放 80 與 443 連接埠（自架主機）。
+- 1 GB 記憶體即可，建議另加 1 GB swap。
+
+TLS 憑證由 Caddy 自動向 Let's Encrypt 申請與更新，不需要手動操作。
+
+## 2. 一份設定檔，所有部署方式共用
+
+所有部署方式都讀同一份 `server.conf`，格式是 `DIW_<鍵>=值`，同時是 systemd 的 EnvironmentFile、compose 的 `env_file`、Cloud Run 的 Secret 與 Cloudflare 的 secret。範本是 [deploy/server.conf.example](deploy/server.conf.example)，由程式的設定清單產生（`diw-server config-template`），測試會檢查範本、各部署檔與程式一致。
+
+```sh
+cp deploy/server.conf.example server.conf   # 至少改 DIW_PUBLIC_URL；也可從 deploy/examples/ 的範例開始
+chmod 600 server.conf                       # 含金鑰或權杖時
+```
+
+- 部署方式之間只有「在哪裡監聽、資料放哪裡」的預設不同，由各映像或服務檔設定的 `DIW_PLATFORM` 決定（`host`、`container`、`compose`、`cloudrun`、`cloudflare`），不必改設定檔。例如 Cloud Run 與 Cloudflare 的磁碟不保存，預設 `signing_generate=false`，資料放在 `/tmp/diw-server`。
+- 同名的環境變數會覆寫設定檔。設定檔中的未知鍵會讓服務拒絕啟動，打錯字不會被默默忽略。
+- `diw-server config` 印出實際生效的設定（金鑰與權杖只顯示 `<set>`）與設定摘要；`/info` 的 `settingsSha256` 是同一個摘要，不含部署相關的鍵與秘密。把同一份設定部署到不同平台後，摘要相同就代表設定完全一致。
+
+從舊版升級：舊的 `/etc/diw-server/server.conf`（小寫 `key=value`）照樣可讀。compose 不再從 `.env` 讀服務設定，請把設定移到 `server.conf`：`DIW_DOMAIN=diw.example.org` 改為 `DIW_PUBLIC_URL=https://diw.example.org`，其他鍵照抄（`DIW_` 前綴、大寫）；`.env` 只剩映像版本與記憶體上限。Cloud Run 與 Cloudflare 原本分開的環境變數與 secret，改為整份 `server.conf` 一個 secret。
+
+## 3. 方式一：容器（建議）
+
+```sh
+git clone https://github.com/mctea01/diw-wallet-server && cd diw-wallet-server
+cp deploy/server.conf.example server.conf   # 填入 DIW_PUBLIC_URL 與 DIW_ACME_EMAIL
+docker compose up -d
+```
+
+- 映像由 CI 在穩定版（`v*` 標籤）發佈時推到 `ghcr.io/mctea01/diw-wallet-server`，標籤為版本號與 `latest`；目前發佈過的版本見 [Releases](https://github.com/mctea01/diw-wallet-server/releases)。
+- 兩個容器都讀 `server.conf`：服務讀全部設定，Caddy 只用 `DIW_PUBLIC_URL` 與 `DIW_ACME_EMAIL`。服務的健康檢查通過後，Caddy 才會啟動。
+- 查看狀態：`docker compose ps`。查看紀錄：`docker compose logs`。更新：`docker compose pull && docker compose up -d`。
+- 啟用 zkTLS 查驗主機（各功能的設定見 [configuration.md](configuration.md)）：在 `server.conf` 設 `DIW_FEATURES=relay,zktls,bonds-age`，執行 `docker compose run --rm server hash-token` 輸入自訂的權杖（至少 16 字元），把印出的值填進 `DIW_ZKTLS_TOKEN_SHA256`，再 `docker compose up -d`。簽章金鑰會自動產生在 `server-data` volume，請備份其中的 `signing.pem`（`docker compose cp server:/var/lib/diw-server/signing.pem .`）。
+- 原生映像（實驗）：在 `.env` 設 `DIW_VERSION=<版本>-native`，其他不變，見下方「原生執行檔」。
+
+## 4. 方式二：不用容器（systemd）
+
+1. 安裝 [Caddy](https://caddyserver.com/docs/install)。不需要另外安裝 Java：Release 的 `diw-server-<版本>.tar` 附精簡的 Java 執行環境（`runtime/`）。只有 x86_64 Linux 主機可用；glibc 2.28 以上的系統都能執行，原生證明程式庫的需求見下方「小型或較舊的主機」。
+2. 解壓到 `/opt/diw-server`：
+   ```sh
+   mkdir -p /opt/diw-server
+   tar xf diw-server-<版本>.tar -C /opt/diw-server --strip-components=1
+   ```
+   解壓後應有 `/opt/diw-server/bin/diw-server`、`runtime/` 與 `deploy/`。想改用自己的 Java 21 時，設定 `JAVA_HOME` 即可。
+3. 複製設定與服務檔：
+   ```sh
+   mkdir -p /etc/diw-server
+   cp deploy/server.conf.example /etc/diw-server/server.conf   # 修改 DIW_PUBLIC_URL
+   cp deploy/systemd/diw-server.service /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now diw-server
+   ```
+4. 設定 Caddy：
+   - 把 `deploy/caddy/Caddyfile` 複製到 `/etc/caddy/Caddyfile`。
+   - 以 `systemctl edit caddy` 讓 Caddy 讀同一份設定：
+     ```
+     [Service]
+     EnvironmentFile=/etc/diw-server/server.conf
+     Environment=DIW_UPSTREAM=127.0.0.1:8080
+     ```
+   - 執行 `systemctl restart caddy`。
+
+服務當掉時，systemd 會自動重啟它；紀錄寫進 journald（`journalctl -u diw-server`）。第一次啟動時會在資料目錄建立類別快取（`diw-server.jsa`），之後啟動時間約減半。
+
+## 5. 方式三：Google Cloud Run（不需主機）
+
+Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個體，只在使用時計費，個人用量通常在免費額度內。
+
+1. 映像：Cloud Run 不能直接拉 ghcr.io。建立一個 Artifact Registry 遠端存放區代理 ghcr.io：
+   ```sh
+   gcloud artifacts repositories create ghcr --repository-format=docker --location=asia-east1 \
+     --mode=remote-repository --remote-docker-repo=https://ghcr.io
+   ```
+   映像位址為 `asia-east1-docker.pkg.dev/<專案>/ghcr/mctea01/diw-wallet-server:<版本>`。
+2. 產生簽章金鑰（Cloud Run 的磁碟在冷啟動後消失，不能讓服務自己產生）：
+   ```sh
+   docker run --rm -v "$PWD:/out" --user "$(id -u)" --entrypoint /opt/diw-server/bin/diw-server \
+     ghcr.io/mctea01/diw-wallet-server:<版本> keygen /out/signing.pem https://<對外網址>
+   ```
+   使用網頁查驗端時另以 `keygen /out/verifier.pem https://<對外網址> verifier` 產生查驗端金鑰，信任聯盟用 `federation`。
+3. 存取權杖：自訂一個至少 16 字元的權杖，以 `printf '%s\n' "<權杖>" | docker run --rm -i --entrypoint /opt/diw-server/bin/diw-server ghcr.io/mctea01/diw-wallet-server:<版本> hash-token` 取得 SHA-256。
+4. 編輯 `server.conf`：`DIW_PUBLIC_URL`、`DIW_FEATURES`、`DIW_ZKTLS_TOKEN_SHA256`，並把金鑰放成一行（換行寫成 `\n`）：
+   ```sh
+   printf 'DIW_SIGNING_KEY_PEM=%s\n' "$(awk '{printf "%s\\n", $0}' signing.pem)" >> server.conf
+   ```
+5. 整份設定存進 Secret Manager，讓服務帳號可以讀取：
+   ```sh
+   gcloud secrets create diw-server-conf --data-file=server.conf
+   gcloud secrets add-iam-policy-binding diw-server-conf \
+     --member=serviceAccount:<專案編號>-compute@developer.gserviceaccount.com --role=roles/secretmanager.secretAccessor
+   ```
+   之後改設定：`gcloud secrets versions add diw-server-conf --data-file=server.conf`，再重新部署。保存好 `signing.pem` 後可從本機刪除。
+6. 編輯 `deploy/cloudrun/service.yaml`：把 `IMAGE` 換成上面的映像位址。部署並開放公開存取：
+   ```sh
+   gcloud run services replace deploy/cloudrun/service.yaml --region asia-east1
+   gcloud run services add-iam-policy-binding diw-wallet-server --region asia-east1 \
+     --member=allUsers --role=roles/run.invoker
+   ```
+7. 對外網址：可直接用部署後顯示的 `https://...run.app`，或以 `gcloud beta run domain-mappings create` 綁定自己的網域。改網址後要同步更新 `DIW_PUBLIC_URL`。
+
+注意：
+
+- 執行個體上限固定為 1。中繼的兩端必須連到同一個執行個體，不可調高。
+- 每條 WebSocket 連線最長 60 分鐘，中繼房間的上限是 15 分鐘，不受影響。
+- 閒置後第一次連線需要冷啟動（JVM 映像數秒，原生映像不到 1 秒）。要避免可把 `minScale` 改為 1，但會持續計費。
+
+## 6. 方式四：Cloudflare Containers（不需主機）
+
+Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是同一個映像。需要 Workers Paid 方案（每月 5 美元，含 25 GiB-小時記憶體與 375 vCPU-分鐘），閒置後容器休眠，不計執行費用。部署檔在 `deploy/cloudflare/`。
+
+1. 需要 Node.js 20 以上與 Docker（wrangler 以 Docker 重新包裝映像，再推到 Cloudflare 的映像庫）。
+2. 編輯 `deploy/cloudflare/Dockerfile`：把 `latest` 換成要部署的版本（或 `<版本>-native`）。
+3. 準備 `server.conf`，作法同 Cloud Run 第 2 至 4 步；`DIW_PUBLIC_URL` 為 `https://diw-wallet-server.<帳號子網域>.workers.dev` 或綁定到這個 Worker 的自訂網域。
+4. 放入設定並部署（容器的磁碟在重啟後消失，金鑰一定要放在設定裡）：
+   ```sh
+   cd deploy/cloudflare
+   npm install
+   npx wrangler login
+   npx wrangler secret put SERVER_CONF < ../../server.conf
+   npx wrangler deploy
+   ```
+   名為 `DIW_<鍵>` 的 var 或 secret 會覆寫設定檔中的同名設定。
+5. 部署後打開 `<DIW_PUBLIC_URL>/info` 確認功能、`signing.rootSha256` 與 `settingsSha256`。
+
+注意：
+
+- 所有請求都轉到同一個名為 `main` 的執行個體（`max_instances` 為 1）。中繼的兩端必須連到同一個執行個體，不可改成多個。
+- 執行個體類型預設 `standard-1`（4 GiB、1/2 vCPU）。TLSNotary 查驗吃 CPU，只開中繼時可改 `basic`（1 GiB、1/4 vCPU）省額度。
+- 閒置 `SLEEP_AFTER`（預設 20 分鐘）後休眠，下一個連線需冷啟動（容器 1 至 3 秒，加上 JVM 約 1 秒；原生映像約 0.2 秒）。
+- 版型包每次冷啟動都重新下載；台灣出口流量每 GB 0.05 美元（含 500 GB），個人用量通常用不完。
+
+## 7. 小型或較舊的主機（原生證明程式庫）
+
+只有 `zktls`、`oprf`、`zkpassport`、`play-integrity` 與 `bonds_age_verify=true` 會載入原生證明程式庫；只開 `relay`、`verifier`、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
+
+| 程式庫 | 內容 | 需求 |
+| --- | --- | --- |
+| 完整版 `linux-x86_64` | 全部後端（含 zkPDF、zkPassport 的 Barretenberg） | glibc 2.38 與 libstdc++ 13 以上（Ubuntu 24.04、Debian 13），CPU 支援 x86-64-v2（SSE4.2、POPCNT） |
+| 相容版 `linux-x86_64-compat` | TLSNotary、OPRF（也用來算 Play Integrity 的金鑰雜湊）、OpenAC；沒有 zkPDF 與 zkPassport | glibc 2.28 以上（Debian 10、Ubuntu 20.04、RHEL 8），任何 x86_64 CPU，不需 C++ 執行環境 |
+
+- CPU 不支援 x86-64-v2 時不會開啟完整版（否則程序會因非法指令結束），直接改用相容版；glibc 或 libstdc++ 太舊時完整版開不起來，也會改用相容版。
+- `diw-server native-check` 不需設定檔，印出實際載入哪一版、有哪些後端，以及其他版本不能用的原因。`/info` 的 `nativeVariant` 也會顯示載入的版本。它在暫存目錄（/tmp）測試；服務本身把原生程式庫與 JNA 的 libjnidispatch.so 都解到 data_dir/native，所以 /tmp 掛載 noexec 的主機上 native-check 失敗而服務正常是可能的。
+- 另外自建或下載的程式庫可用 `DIW_NATIVE_LIBRARY=/路徑/libdiw_zk.so` 指定，取代內附的版本。
+- 容器映像以 Ubuntu 24.04 為底，主機的 glibc 版本不影響映像內的完整版；CPU 的限制仍然適用。
+- 1 GB 主機適合用相容版跑 zkTLS 查驗主機、OPRF 與 Play Integrity；zkPassport 證明需要約 1 至 2 GB 記憶體，不建議放在同一台。
+
+## 8. 原生執行檔（實驗）
+
+CI 另外以 GraalVM native-image 建出原生執行檔：Release 的 `diw-server-<版本>-native`（x86_64 Linux，需要 glibc 2.34 以上，例如 Ubuntu 22.04、Debian 12，任何 x86_64 CPU；更舊的系統請用 JVM 版。啟動時出現「CPU ISA level is lower than required」表示執行檔在 amd64v3 主機上建置，建置的 `checkNativeIsa` 會擋下這種檔案）與映像 `ghcr.io/mctea01/diw-wallet-server:<版本>-native`。功能、設定、資料目錄與指令都和 JVM 版相同，只換掉執行方式：
+
+- 實測（4 核心開發機，只開中繼）：從啟動到 `/healthz` 可回應約 0.17 秒，啟動後 RSS 約 79 MB；JVM 版加類別快取為 0.8 秒、103 MB。冷啟動計費的 Cloud Run、Cloudflare 與 1 GB 主機最有感。
+- zkTLS 查驗主機的原生程式庫（tlsn）同樣以 JNA 載入，端對端測試（持有人透過原生服務端完成網頁證明）通過。
+- 不用 JVM 時，`JAVA_OPTS` 與類別快取設定沒有作用。systemd 使用時把 `bin/diw-server` 換成原生執行檔即可。
+- JVM 版仍是預設，原生版遇到問題時改回同版本的 JVM 映像即可，設定不必改。
+
+## 9. 臨時證明器下載與執行
+
+Release 附有 `diw-server prover` 可直接執行的版本，原生證明程式庫已含 zkPassport 需要的 UltraHonk：
+
+| 檔案 | 系統 | 需求 |
+| --- | --- | --- |
+| `diw-server-<版本>-all.jar` | 任何系統（Windows x86_64、macOS Apple silicon、Linux x86_64 與 ARM64） | Java 21 以上 |
+| `diw-server-<版本>-windows-x86_64.zip` | Windows 10 以上 | 無 |
+| `diw-server-<版本>-macos-aarch64.tar.gz` | macOS 14 以上（Apple silicon） | 無 |
+| `diw-server-<版本>-linux-x86_64.tar.gz`、`-linux-aarch64.tar.gz` | Linux | 無 |
+
+```sh
+java -jar diw-server-<版本>-all.jar prover   # jar 版
+./diw-server prover                          # 原生版（Windows 為 diw-server.exe prover）
+```
+
+- 電腦與手機要在同一個內網（或同一個 Tailscale 網路）。程式自動選內網位址，選錯時加 `--address <IP>`；埠預設 8090，可用 `--port` 改。
+- 第一次執行時 Windows 防火牆與 macOS 會詢問是否允許連入，請只允許私人網路。
+- macOS 從瀏覽器下載的原生版未經 Apple 公證，第一次執行前需 `xattr -d com.apple.quarantine diw-server`，或改用 jar 版。
+- Windows Terminal（Windows 11 預設）會直接畫出 QR Code；傳統主控台改把 QR Code 存成資料目錄中的 `pairing-code.svg` 並印出路徑，用瀏覽器開啟後掃描，程式結束時刪除。
+- 啟動後會下載約 130 MB 的 CRS 到 `DIW_DATA_DIR`（預設 `~/.diw-server`），之後沿用；證明時的記憶體高峰視護照簽章演算法而定，RSA 約 1 GB，P-521 等可到 2 GB。

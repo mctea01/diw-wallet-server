@@ -1,5 +1,5 @@
 # Cloud Run service (gcloud run services replace deploy/cloudrun/service.yaml --region asia-east1).
-# Replace IMAGE first; see README "Cloud Run". Cloud Run terminates TLS itself, so no Caddy.
+# Replace IMAGE first; see docs/deploy.md section 5. Cloud Run terminates TLS itself, so no Caddy.
 # The settings are the same server.conf every other deployment uses, kept whole in Secret Manager:
 #   gcloud secrets create diw-server-conf --data-file=server.conf
 # Keys go into that file as DIW_SIGNING_KEY_PEM=... (one line, \n for line breaks), since the disk does not survive
