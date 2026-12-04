@@ -47,6 +47,20 @@ class ConfigTest {
     }
 
     @Test
+    fun theExamplesParseAndNameKnownFeatures() {
+        val examples = File(root, "deploy/examples").listFiles { f -> f.name.endsWith(".conf") }.orEmpty()
+        assertTrue(examples.size >= 2, "deploy/examples has no examples")
+        for (file in examples) {
+            val values = ServerConfig.parseFile(file.readText(), file.name)
+            val features = values["features"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            assertTrue(features.isNotEmpty() && features.all { it in ServerConfig.FEATURES }, "${file.name}: $features")
+            // Secrets stay empty in the repository.
+            val secrets = ConfigKeys.all.filter { it.secret }.map { it.name }
+            assertTrue(values.filterKeys { it in secrets }.values.all { it.isBlank() }, "${file.name} holds a secret")
+        }
+    }
+
+    @Test
     fun everyImageAndUnitNamesItsPlatformAndNoServiceSetting() {
         val expected = mapOf(
             "Dockerfile" to Platform.CONTAINER, "Dockerfile.native" to Platform.CONTAINER, "compose.yaml" to Platform.COMPOSE,

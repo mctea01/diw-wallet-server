@@ -1,4 +1,4 @@
-// Cloudflare Containers deployment (Workers Paid plan). See README "Cloudflare Containers".
+// Cloudflare Containers deployment (Workers Paid plan). See docs/deploy.md section 6.
 // The Worker forwards every request to one named container instance: relay rooms and zkTLS sessions live in that
 // instance's memory, so both parties must reach the same one.
 {

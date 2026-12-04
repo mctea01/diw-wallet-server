@@ -1,6 +1,6 @@
 # 新 Fork 的配置指南
 
-性質：現行。對象是把這個 repo fork 出去、要自己建置或發佈映像的人。只想部署上游發佈的映像時不需要 fork，照 [README](../README.md) 的「部署」即可。錢包那一邊的對應文件是錢包 repo 的 [docs/guides/fork-setup.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/guides/fork-setup.md)。
+性質：現行。對象是把這個 repo fork 出去、要自己建置或發佈映像的人。只想部署上游發佈的映像時不需要 fork，照 [deploy.md](deploy.md) 即可。錢包那一邊的對應文件是錢包 repo 的 [docs/guides/fork-setup.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/guides/fork-setup.md)。
 
 ## 1. 讓 CI 跑起來
 
@@ -22,7 +22,7 @@
 | 部署檔引用的映像 | `compose.yaml` 的 `image`、`deploy/cloudflare/Dockerfile` 的 `FROM`、`deploy/cloudrun/service.yaml` 的 `IMAGE` | 改成自己的映像；不改就會拉上游的映像 |
 | Renovate 對映像的規則 | `renovate.json` 中的 `ghcr.io/mctea01/diw-wallet-server` | 改成自己的映像名稱 |
 | 錢包 submodule | `.gitmodules` 的 `url` | 只用上游的錢包時不必改。錢包也 fork 了，就指到自己的錢包 fork，再 `git submodule sync && git submodule update --init --remote`，提交 submodule 指標 |
-| README 的網址與指令 | `README.md` 中的 `ghcr.io/mctea01/...` 與 clone 網址 | 對外提供部署說明時一併改 |
+| README 與部署文件的網址與指令 | `README.md`、`docs/deploy.md` 中的 `ghcr.io/mctea01/...` 與 clone 網址 | 對外提供部署說明時一併改 |
 | 版本 | `version.properties` | 只記主版號與次版號，修訂號是之後的 commit 數；Fork 的 commit 數與上游不同，要區分時改版本線 |
 
 第一次推送映像後，GitHub 的套件預設是私有的。要讓主機不登入就能拉映像，到帳號的 Packages 頁把該套件的可見度改成 Public。
@@ -73,7 +73,7 @@ CI 產生的 Windows 檔案沒有 Authenticode 簽章。程式碼簽章憑證只
 - 存取權杖的 SHA-256（`DIW_ZKTLS_TOKEN_SHA256`、`DIW_ZKPASSPORT_TOKEN_SHA256` 等）。
 - 行動自然人憑證的 SP 帳號（`twfido`）：向內政部申請自己的，不可使用他人的。
 
-產生方式見 README 的「金鑰與權杖」。`.gitignore` 已排除根目錄的 `server.conf`、`*.pem` 與 `.env`。
+產生方式見 [configuration.md](configuration.md) 第 4 節「金鑰與權杖」。`.gitignore` 已排除根目錄的 `server.conf`、`*.pem` 與 `.env`。
 
 服務端查驗用的 zkTLS 版型包來自錢包專案的 Release，並以錢包 `core` 內建的公鑰驗證。錢包 fork 換了版型金鑰與來源時（錢包指南 3.3），服務端跟著 submodule 一起改變，不必另外設定；要用本機檔案時設 `DIW_ZKTLS_TEMPLATES_FILE`，簽章檢查不變。
 

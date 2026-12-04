@@ -38,7 +38,7 @@ def main():
 
     out = [
         f"**diw-server {v}** 穩定版（commit `{git('rev-parse', '--short', 'HEAD')}`）。部署步驟見 "
-        f"[README](https://github.com/{repo}#部署)，所有方式讀同一份 `server.conf`。",
+        f"[docs/deploy.md](https://github.com/{repo}/blob/main/docs/deploy.md)，所有方式讀同一份 `server.conf`。",
         "",
         "## 下載哪個檔案",
         "",
