@@ -155,7 +155,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/zkpassport/v1/jobs` | 需 `Authorization: Bearer <權杖>`；JSON `{sod, dg1, query, domain, scope, dev_mode, circuit_version, facematch?}`（`sod`、`dg1` 為 base64；證明日期取服務端時鐘，請求不能指定），回 202 `{id}` |
+| POST | `/zkpassport/v1/jobs` | 需 `Authorization: Bearer <權杖>`；JSON `{sod, dg1, query, domain, scope, dev_mode, circuit_version, facematch?}`（`sod`、`dg1` 為 base64；證明日期取服務端時鐘，請求不能指定；`circuit_version` 可省略，省略時依鏈上電路註冊表最新根選擇可證明的版本，失敗退回內建版本，見錢包 docs/design/zkpassport.md 5.9），回 202 `{id}` |
 | GET | `/zkpassport/v1/jobs/{id}` | 需權杖；`{state: queued\|registry\|proving, index, total, name}`，完成時 `{state: done, result: {proofs, messages, query_result}}`，失敗時 `{state: failed, code}` |
 | DELETE | `/zkpassport/v1/jobs/{id}` | 需權杖；取消並刪除 |
 
