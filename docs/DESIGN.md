@@ -289,7 +289,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 ### 5.6 原生執行檔（實驗）
 
 - GraalVM native-image（`org.graalvm.buildtools.native` 0.10.6，`./gradlew nativeCompile`），需 GraalVM 25：21.0.2 編譯 Kotlin 協程時出現 `Frame states being merged are incompatible`。參數：`--no-fallback`、`-march=compatibility`、`--enable-url-protocols=http,https`、`-Dfile.encoding=UTF-8`、`-H:IncludeLocales=en,zh`。
-- 反射、資源（含 `zk/native/linux-x86_64/libdiw_zk.so`）、JNI 與序列化設定由 tracing agent 跑完整測試產生（`tools/native-metadata.sh`），`tools/filter-native-metadata.py` 去掉只屬於測試的項目。
+- 反射、資源（含 `zk/native/linux-x86_64/libdiw_zk.so`）、JNI 與序列化設定由 tracing agent 跑完整測試產生（`tools/native-metadata.sh`），`tools/filter-native-metadata.py` 去掉只屬於測試的項目。UniFFI 綁定（JNA 回呼介面、結構、程式庫代理）例外：agent 只錄到測試走到的回呼，所以改用錢包 core jar 內從綁定產生的 `META-INF/native-image/diw-wallet/core/reachability-metadata.json`，本服務端的設定不收錄綁定。
 - 原生程式庫（tlsn）照常以 JNA 從資源解壓後載入；`./gradlew test -Pdiw.nativeServer=build/native/nativeCompile/diw-server` 讓 zkTLS 端對端測試改對原生執行檔執行（持有人在測試 JVM，服務端是原生程序），已通過。
 - 實測（只開中繼，4 核心開發機）：啟動到 `/healthz` 可回應約 0.17 秒，RSS 約 79 MB；執行檔約 95 MB。
 - 發佈：Release 的 `diw-server-<version>-native` 與映像 `<version>-native`（`Dockerfile.native`）。JVM 版仍是預設；原生版的設定、資料目錄與指令都相同，可隨時切換。
