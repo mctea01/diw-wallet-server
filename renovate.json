@@ -51,6 +51,13 @@
       "automerge": false
     },
     {
+      "description": "CodeQL analyzes Kotlin only below 2.4.30, and the wallet submodule pins 2.4.21: hold Kotlin until both move",
+      "matchPackageNames": [
+        "org.jetbrains.kotlin.**"
+      ],
+      "allowedVersions": "<2.4.30"
+    },
+    {
       "description": "The Cloudflare image builds on this repository's own published image",
       "matchPackageNames": [
         "ghcr.io/mctea01/diw-wallet-server"
