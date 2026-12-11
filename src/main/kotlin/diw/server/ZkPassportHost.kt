@@ -175,7 +175,8 @@ class ZkPassportHost(
         val scope = text("scope")?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
         if (o["scope"] != null && scope == null) return null
         val devMode = (o["dev_mode"] as? JsonPrimitive)?.booleanOrNull ?: false
-        val version = text("circuit_version")?.takeIf { VERSION.matches(it) } ?: ZkPassportProver.CIRCUIT_VERSION
+        // Without a version the prover takes the circuit registry's latest it can prove, falling back to its own.
+        val version = text("circuit_version")?.takeIf { VERSION.matches(it) }
         val faceMatch = o["facematch"]?.let { faceMatch(it as? JsonObject ?: return null) ?: return null }
         // The server's clock dates the proofs; the request cannot choose another day.
         val job = ZkPassportProver.Job(
