@@ -135,6 +135,10 @@ class ServerTest {
         val id = room()
         val a = ws.webSocketSession("/zktls/relay/$id")
         val b = ws.webSocketSession("/zktls/relay/$id")
+        // Wait until the relay has paired the two: Ktor refuses the oversized frame as soon as it arrives, and if the
+        // relay were still waiting for the second side, the first would leave a room with no peer to tell.
+        b.send(Frame.Binary(true, byteArrayOf(1)))
+        assertTrue(withTimeout(5_000) { a.incoming.receive() } is Frame.Binary)
         a.send(Frame.Binary(true, ByteArray(16 + 4096)))
         assertEquals(Relay.LIMIT.message, withTimeout(5_000) { b.closeReason.await() }?.message)
         withTimeout(5_000) { while (server.relay!!.size != 0) delay(20) }
