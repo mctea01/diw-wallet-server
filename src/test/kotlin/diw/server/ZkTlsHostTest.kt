@@ -207,6 +207,11 @@ class ZkTlsHostTest {
                 embeddedServer(CIO, port = port, host = "127.0.0.1") { module(server) }.start(wait = false)
             }
             val process = native?.let { exe ->
+                // The holder reads the page from its own installed pack, as a wallet does after fetching it. On the
+                // JVM the embedded server installs it in this process; the native host is another process, so install
+                // the same pack here, or an earlier test's pack (another port) would make the holder prove a page the
+                // host does not accept and the host would issue no receipt.
+                ZkTlsProfiles.install(ZkTemplatePack.verify(pack.readText(), listOf(packKey.publicKey)))
                 val data = dir()
                 val keys = File(data, "pack-keys.pem").apply { writeText(packKey.publicKey.toPem()) }
                 val roots = File(data, "roots.pem").apply { writeText(org.multipaz.crypto.X509Cert(kotlinx.io.bytestring.ByteString(target.caDer)).toPem()) }
