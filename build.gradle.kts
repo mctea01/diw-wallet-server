@@ -269,6 +269,9 @@ graalvmNative {
             "-H:IncludeLocales=en,zh",
             // JNA calls System.load from an unnamed module; JDK 24+ warns at runtime without this.
             "--enable-native-access=ALL-UNNAMED",
+            // JNA reads native.encoding (Cp1252 and other code pages on Windows) at startup; without every charset in
+            // the image it warns with UnsupportedCharsetException and falls back to UTF-8.
+            "-H:+AddAllCharsets",
         )
         resources.autodetect()
     }

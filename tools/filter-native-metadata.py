@@ -14,9 +14,15 @@ TEST = re.compile(
 )
 
 
+# The UniFFI bindings come with their own metadata, generated from the bindings, in the wallet core jar
+# (META-INF/native-image/diw-wallet/core/reachability-metadata.json); the agent only records the callbacks the tests
+# happen to reach, so its entries for them are dropped rather than kept as a second, partial source.
+BINDINGS = re.compile(r"diw\.wallet\.core\.zk\.native\.bindings\.")
+
+
 def keep(entry) -> bool:
     text = json.dumps(entry)
-    return not TEST.search(text)
+    return not TEST.search(text) and not BINDINGS.search(text)
 
 
 def main() -> int:

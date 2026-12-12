@@ -11,6 +11,7 @@ import diw.wallet.core.zktls.NativeZkTlsEngine
 import diw.wallet.core.zktls.ZkTlsPlanner
 import diw.wallet.core.zktls.ZkTlsProfiles
 import diw.wallet.core.zktls.ZkTlsSessionRequest
+import diw.wallet.core.zktls.WebProofCredentials
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.websocket.WebSockets
@@ -206,6 +207,11 @@ class ZkTlsHostTest {
                 embeddedServer(CIO, port = port, host = "127.0.0.1") { module(server) }.start(wait = false)
             }
             val process = native?.let { exe ->
+                // The holder reads the page from its own installed pack, as a wallet does after fetching it. On the
+                // JVM the embedded server installs it in this process; the native host is another process, so install
+                // the same pack here, or an earlier test's pack (another port) would make the holder prove a page the
+                // host does not accept and the host would issue no receipt.
+                ZkTlsProfiles.install(ZkTemplatePack.verify(pack.readText(), listOf(packKey.publicKey)))
                 val data = dir()
                 val keys = File(data, "pack-keys.pem").apply { writeText(packKey.publicKey.toPem()) }
                 val roots = File(data, "roots.pem").apply { writeText(org.multipaz.crypto.X509Cert(kotlinx.io.bytestring.ByteString(target.caDer)).toPem()) }
@@ -232,9 +238,14 @@ class ZkTlsHostTest {
                 val verified = ZkTlsSessionRequest.verify(ZkTlsSessionRequest.jwsOf(body["request"]!!.jsonPrimitive.content), DidResolver(http), insecureHosts = insecure)
                 val profile = ZkTlsProfiles.resolve(verified.request, allowInline = false)
                 val request = ZkTlsPlanner.request(profile, mapOf("serial" to ZkTlsRecordPage.SERIAL, "code" to ZkTlsRecordPage.CODE))
-                val proved = NativeZkTlsEngine(http, { emptyList() }).prove(verified, profile, request, listOf(target.caDer)) {}
+                // The holder asks for a receipt, so the host calls back into Kotlin from the native verifier (the
+                // receipt issuer), which the native image must allow by reflection like every UniFFI callback.
+                val holder = Crypto.createEcPrivateKey(EcCurve.P256).publicKey.toJwk()
+                val proved = NativeZkTlsEngine(http, { emptyList() }).prove(verified, profile, request, listOf(target.caDer), holder) {}
                 assertTrue(proved is ZkResult.Ok, proved.toString())
                 assertTrue(proved.value.outcome.passed)
+                val receipt = assertNotNull(proved.value.receipt, "The host issued no receipt")
+                WebProofCredentials.checkReceipt(receipt, verified, DidResolver(http), holder, proved.value.outcome)
                 val sid = body["sessionId"]!!.jsonPrimitive.content
                 val poll = body["token"]!!.jsonPrimitive.content
                 val state = withTimeout(30_000) {
@@ -246,6 +257,7 @@ class ZkTlsHostTest {
                     s
                 }
                 assertEquals("done", state["status"]!!.jsonPrimitive.content, state.toString())
+                assertEquals("true", state["receipt"]?.jsonPrimitive?.content, state.toString())
                 val outcome = assertNotNull(state["outcome"]).toString()
                 assertTrue(ZkTlsRecordPage.NAME in outcome && ZkTlsRecordPage.DATE in outcome)
                 assertFalse(ZkTlsRecordPage.HIDDEN in outcome)
