@@ -62,6 +62,8 @@ object ConfigKeys {
             ConfigKey("verifier_access_token", null, "Access code the page asks for (at least 8 characters); unset lets anyone use it.", secret = true),
             ConfigKey("verifier_key_dir", null, "Directory of the verifier key; defaults to data_dir/verifier."),
             ConfigKey("verifier_key_pem", null, "The verifier key PEM inline (a platform secret); wins over the directory.", secret = true),
+            ConfigKey("verifier_x509_pem", null, "The standard (OpenID4VP 1.0, DC API) verifier's key and certificate chain inline (a platform secret, from diw-server keygen <file> <public_url>, the same form as signing_key_pem); defaults to verifier_key_dir/x509.pem, made on first start (a new key each start when signing_generate is false).", secret = true),
+            ConfigKey("verifier_anchors_file", null, "PEM file of extra issuer roots (IACA, issuer CA) the standard verifier trusts, e.g. a test PID issuer."),
             ConfigKey("verifier_max_sessions", "64", "Verifications at once."),
             ConfigKey("verifier_per_address", "8", "Verifications from one client address."),
         ),

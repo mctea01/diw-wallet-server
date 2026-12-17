@@ -11,7 +11,7 @@
 | `relay` | `/zktls/relay/{room}` | `DIW_PUBLIC_URL` | 無 | 不需要 | 不需要 | 可 |
 | `zktls` | `/zktls/*` | `DIW_ZKTLS_TOKEN_SHA256` | 簽章金鑰（`signing.pem` 或 `DIW_SIGNING_KEY_PEM`） | 需要 | `tlsn`（相容版有） | 可，一次一個查驗 |
 | `bonds-age` | `/api/zkp/*` | 無 | 無 | 不需要 | 只有 `DIW_BONDS_AGE_VERIFY=true` 時 | 轉送可，主機驗證不可 |
-| `verifier` | `/verify`、`/api/oidvp/*` | 無 | 查驗端金鑰；可選的 `DIW_VERIFIER_ACCESS_TOKEN` | 可選存取碼 | 不需要 | 可 |
+| `verifier` | `/verify`、`/api/oidvp/*`、`/api/vp/*` | 無 | 查驗端金鑰與憑證；可選的 `DIW_VERIFIER_ACCESS_TOKEN`、`DIW_VERIFIER_ANCHORS_FILE` | 可選存取碼 | 不需要 | 可 |
 | `twfido` | `/twfido/sign` | `DIW_TWFIDO_SERVICE_ID` | `DIW_TWFIDO_AES_KEY` | 需要 | 不需要 | 可 |
 | `federation` | `/.well-known/openid-federation` | 無 | 聯盟金鑰（`federation.pem` 或 `DIW_FEDERATION_KEY_PEM`） | 不需要 | 不需要 | 可 |
 | `oprf` | `/oprf/v1/*` | 無 | `DIW_OPRF_KEY` | 需要 | `oprf`（相容版有） | 可 |
@@ -37,7 +37,7 @@
 - **中繼**（`/zktls/relay/{room}`）：讓不在同一網路的兩個裝置連線。只轉送端對端加密的資料，不儲存任何內容。
 - **zkTLS 查驗主機**（`/zktls/*`，`features` 加 `zktls`）：以 TLSNotary 的 proxy 模式查驗持有人對政府查驗頁的網頁證明，並簽發網頁證明回執。只查驗已安裝簽章版型包中的頁面；建立查驗需要存取權杖，主機只存權杖的 SHA-256。簽章金鑰的根憑證指紋列在 `/info`，錢包加入服務端時讓使用者比對後加入信任。
 - **Bonds 年齡查驗主機**（`/api/zkp/*`，可選，`features` 加 `bonds-age`）：與 Bonds 查驗網站相同的 API。預設只轉送證明包，由查驗方的手機驗證；設 `bonds_age_verify=true` 時改在主機驗證（需較大記憶體，不適合 1 GB 主機）。
-- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方在網頁輸入卡片類型與欄位，持卡人以政府數位憑證皮夾掃描 QR Code 出示，頁面顯示判定與要求的欄位；也可查驗 Bonds 的自然人憑證自發卡。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗。
+- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方選擇錢包支援的任一種證件（歐盟 PID、行動駕照、Photo ID、護照與文件衍生憑證、W3C VC、數位憑證皮夾卡片、自然人憑證自發卡或自訂 DCQL），持卡人可掃描 QR Code、在同一台裝置直接開啟本錢包或證件的官方 App，或透過瀏覽器的數位憑證 API 出示，頁面顯示判定與揭露的欄位。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗；`verifier_anchors_file` 可加入額外信任的發證者根憑證（PEM，如測試用 PID 發證者）。數位憑證 API 需要 HTTPS 的 `public_url`，回應綁定其 origin。
 - **行動自然人憑證簽署**（`/twfido/sign`，可選，`features` 加 `twfido`）：以這台服務端的 SP 帳號向內政部要求行動自然人憑證簽署，SP 金鑰只放在服務端，不必放進 App。需要內政部核發的 SP 帳號；建立簽署需要存取權杖，避免被用來對任意身分證號推播。服務端看得到身分證號與要簽的位元組（不含文件），只放在記憶體、不寫入 log；簽章由錢包自行驗證。
 - **信任聯盟**（`/.well-known/openid-federation`，可選，`features` 加 `federation`）：以 OpenID Federation 1.0 發佈這台服務端的 Entity Configuration，在 `diw_wallet_server` 中繼資料中列出簽章根憑證指紋、網頁查驗端 DID、功能與設定摘要。錢包信任該聯盟的 Trust Anchor 時，加入服務端就不必再逐字比對指紋。設定 `federation_subordinates_file` 時，這台服務端也能當上級（Intermediate 或 Trust Anchor），提供 `/federation/fetch` 與 `/federation/list`。
 - **本專案 OPRF**（`/oprf/v1/*`，可選，`features` 加 `oprf`）：錢包以 zkPassport 電路產生「加鹽唯一識別碼」時使用的單一金鑰 OPRF（錢包 `docs/design/zkpassport.md` 5.5）。服務端只看到盲化後的點，看不到護照資料或私密 nullifier；金鑰只放在 secret，公鑰列在 `/oprf/v1/key` 與 `/info`。回答需要存取權杖，每個位址每小時有次數上限。需要含 `oprf` 的原生程式庫（錢包原生建置的 `zkpdf` 會一併開啟），否則 `/healthz` 回 503。
@@ -57,6 +57,7 @@
 - 行動自然人憑證 SP（`twfido`）：`DIW_TWFIDO_SERVICE_ID` 與 `DIW_TWFIDO_AES_KEY`（內政部核發，AES 金鑰為 base64 的 32 位元組）、`DIW_TWFIDO_TOKEN_SHA256`（未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`；錢包只填一個權杖，兩者都要含錢包用的那個），測試帳號另設 `DIW_TWFIDO_ENVIRONMENT=uat`。AES 金鑰和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。
 - OPRF 金鑰（`oprf`）：`diw-server oprf-keygen` 印出新金鑰（`DIW_OPRF_KEY=0x…`，有原生 OPRF 時一併印出公鑰），和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。`DIW_OPRF_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。換鑰時改 `DIW_OPRF_KEY_ID`；換鑰後所有加鹽識別碼都會改變，舊的不再對得上。
 - Play Integrity（`play-integrity`）：在 Play Console「Play Integrity API」的傳統要求選擇自行管理回應加密金鑰，下載後把解密金鑰與驗證金鑰（都是 base64）及連結的 Cloud 專案編號設為 `DIW_PLAY_INTEGRITY_DECRYPTION_KEY`、`DIW_PLAY_INTEGRITY_VERIFICATION_KEY`、`DIW_PLAY_INTEGRITY_CLOUD_PROJECT`（步驟見錢包 `docs/google-play.md` 3.2）。三個值都只放 secret，不要提交；套件名稱不是 `diw.wallet.app` 時設 `DIW_PLAY_INTEGRITY_PACKAGE`。`DIW_PLAY_INTEGRITY_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。
+- 網頁查驗端（`verifier`）：DID 金鑰在 `verifier_key_dir/verifier-key.pem`；標準查驗用的 X.509 金鑰與憑證在 `verifier_key_dir/x509.pem`（SAN 為 `public_url` 的主機名，`signing_generate=false` 時每次啟動另產生），也可以 `diw-server keygen <檔案> <對外網址>` 產生後把 PEM 放進 `DIW_VERIFIER_X509_PEM`。換鑰會改變 `x509_hash` 的 client_id 與頁尾的根憑證指紋。
 - 金鑰、權杖與憑證從不寫入 log。
 
 ## 5. 信任聯盟（OpenID Federation）

@@ -1,0 +1,414 @@
+package diw.server
+
+import diw.wallet.core.did.DidKeys
+import diw.wallet.core.status.RiskLevel
+import diw.wallet.core.util.DiwJson
+import diw.wallet.core.util.str
+import diw.wallet.core.verifier.AssuranceLevel
+import diw.wallet.core.verifier.CheckStatus
+import diw.wallet.core.verifier.DcApiRequests
+import diw.wallet.core.verifier.PresentationVerification
+import diw.wallet.core.verifier.PresentationVerifier
+import diw.wallet.core.verifier.RequestObjectBuilder
+import diw.wallet.core.verifier.VerificationPolicy
+import diw.wallet.core.verifier.VerifierRequestSpec
+import diw.wallet.core.verifier.VerifierSession
+import diw.wallet.core.verifier.declaration.DidJwsSigner
+import diw.wallet.core.verifier.declaration.JwsSigner
+import diw.wallet.core.verifier.declaration.x509HashClientId
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import org.multipaz.crypto.Algorithm
+import org.multipaz.crypto.AsymmetricKey
+import org.multipaz.crypto.Crypto
+import org.multipaz.crypto.EcCurve
+import org.multipaz.util.toBase64
+import org.multipaz.util.toBase64Url
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+/** Signs with a Multipaz key: x5c with the leaf certificate for X.509 keys, the given header otherwise. */
+class KeyJwsSigner(private val key: AsymmetricKey, override val clientId: String, header: Map<String, JsonElement>) : JwsSigner {
+    override val alg: String = "ES256"
+    override val keyHeader: Map<String, JsonElement> = header
+    override val certificateChain: List<ByteArray> =
+        (key as? AsymmetricKey.X509Certified)?.certChain?.certificates?.take(1)?.map { it.encoded.toByteArray() }.orEmpty()
+    override suspend fun sign(input: ByteArray): ByteArray = key.sign(input).toCoseEncoded()
+}
+
+/** A wallet a page can open directly: what it is called and the link that opens it. */
+data class WalletLink(val id: String, val label: String, val url: String, val note: String? = null)
+
+/** Links that open a wallet on the device the page runs on, or the official client of a card. */
+object WalletLinks {
+    const val DIW_PACKAGE = "diw.wallet.app"
+    const val TWDIW_PACKAGE = "tw.gov.moda.diw"
+
+    private fun enc(v: String) = URLEncoder.encode(v, Charsets.UTF_8)
+
+    fun query(clientId: String, requestUri: String) = "client_id=${enc(clientId)}&request_uri=${enc(requestUri)}"
+
+    /** An Android intent link that opens [scheme] in the app [pkg] only (other systems ignore it). */
+    fun intent(scheme: String, host: String, query: String, pkg: String) = "intent://$host?$query#Intent;scheme=$scheme;package=$pkg;end"
+
+    /** Links for a standard OpenID4VP 1.0 request, in the order the page shows them, for the [formats] it asks for. */
+    fun standard(clientId: String, requestUri: String, formats: Set<String>): List<WalletLink> {
+        val q = query(clientId, requestUri)
+        val mdoc = "mso_mdoc" in formats
+        val sdJwt = formats.any { it == "dc+sd-jwt" || it == "vc+sd-jwt" }
+        val w3c = formats.any { it in PresentationVerifier.JWT_VC_FORMATS || it in PresentationVerifier.LDP_FORMATS }
+        return buildList {
+            add(WalletLink("diw", "本錢包（DIW 皮夾）", intent("openid4vp", "", q, DIW_PACKAGE), "Android 直接開啟本錢包；其他系統請改用掃描或「其他標準皮夾」"))
+            add(WalletLink("openid4vp", "其他標準皮夾（openid4vp://）", "openid4vp://?$q"))
+            if ((mdoc || sdJwt) && !w3c) {
+                add(WalletLink("haip", "HAIP 皮夾（haip-vp://）", "haip-vp://?$q", "高保證互通 Profile，EUDI 與 Multipaz 皮夾支援"))
+                add(WalletLink("eudi", "EUDI 參考皮夾（eudi-openid4vp://）", "eudi-openid4vp://?$q", "歐盟數位身分皮夾參考實作的官方入口"))
+            }
+            if (mdoc && !sdJwt && !w3c) add(WalletLink("mdoc", "mdoc 皮夾（mdoc-openid4vp://）", "mdoc-openid4vp://?$q", "ISO 18013-7 附錄 B 的 mdoc 入口"))
+        }
+    }
+
+    /** Links for a request in the government wallet's dialect (TWDIW cards, Bonds' self-issued card). */
+    fun twdiw(clientId: String, requestUri: String, moica: Boolean): List<WalletLink> {
+        val q = query(clientId, requestUri)
+        return buildList {
+            add(WalletLink("diw", "本錢包（DIW 皮夾）", intent(if (moica) "openid4vp" else "modadigitalwallet", "authorize", q, DIW_PACKAGE), "Android 直接開啟本錢包"))
+            if (moica) {
+                add(WalletLink("bonds", "Bonds（openid4vp://）", "openid4vp://authorize?$q", "自然人憑證自發卡的發卡 App"))
+            } else {
+                add(WalletLink("twdiw", "數位憑證皮夾（官方 App）", "modadigitalwallet://authorize?$q", "數位發展部的官方 App；本錢包也會出現在選單中"))
+                add(WalletLink("twdiw-android", "數位憑證皮夾（Android 指定官方 App）", intent("modadigitalwallet", "authorize", q, TWDIW_PACKAGE), "只開官方 App，不出現選單"))
+                add(WalletLink("openid4vp", "其他皮夾（openid4vp://）", "openid4vp://authorize?$q"))
+            }
+        }
+    }
+
+    fun json(links: List<WalletLink>): JsonArray = buildJsonArray {
+        links.forEach { l -> addJsonObject { put("id", l.id); put("label", l.label); put("url", l.url); l.note?.let { put("note", it) } } }
+    }
+}
+
+/** One choice on the verifier page: a DCQL query, or the government wallet's dialect ([kind] twdiw or moica). */
+data class VerifierPreset(
+    val id: String,
+    val group: String,
+    val title: String,
+    val detail: String,
+    val kind: String,
+    val dcql: JsonObject? = null,
+    /** The page asks for the W3C type and writes it into meta.type_values. */
+    val typeInput: Boolean = false,
+)
+
+/** The credentials this wallet holds, as the page offers them (docs/DESIGN.md 3.6). */
+object VerifierPresets {
+    private const val MDL = "org.iso.18013.5.1.mDL"
+    private const val MDL_NS = "org.iso.18013.5.1"
+    private const val PID = "eu.europa.ec.eudi.pid.1"
+    private const val PHOTO_ID = "org.iso.23220.photoid.1"
+    private const val PHOTO_NS = "org.iso.23220.1"
+    private const val PHOTO_DG = "org.iso.23220.datagroups.1"
+    const val DOCUMENT_DERIVED_VCT = "urn:diw-wallet:vct:document-derived:1"
+    const val TRAVEL_DERIVED_VCT = "urn:diw-wallet:vct:travel-document-derived:1"
+
+    private fun mdoc(docType: String, elements: Map<String, List<String>>) = dcql(buildJsonObject {
+        put("id", "q0"); put("format", "mso_mdoc")
+        putJsonObject("meta") { put("doctype_value", docType) }
+        putJsonArray("claims") {
+            elements.forEach { (ns, list) -> list.forEach { e -> addJsonObject { putJsonArray("path") { add(ns); add(e) } } } }
+        }
+    })
+
+    private fun sdJwt(vct: String, claims: List<String>?) = dcql(buildJsonObject {
+        put("id", "q0"); put("format", "dc+sd-jwt")
+        putJsonObject("meta") { putJsonArray("vct_values") { add(vct) } }
+        claims?.let { c -> putJsonArray("claims") { c.forEach { addJsonObject { putJsonArray("path") { add(it) } } } } }
+    })
+
+    private fun w3c(format: String) = dcql(buildJsonObject {
+        put("id", "q0"); put("format", format)
+        putJsonObject("meta") { putJsonArray("type_values") { add(buildJsonArray { add("VerifiableCredential") }) } }
+    })
+
+    private fun dcql(query: JsonObject) = buildJsonObject { putJsonArray("credentials") { add(query) } }
+
+    val all: List<VerifierPreset> = listOf(
+        VerifierPreset("eudi-pid-sdjwt", "歐盟數位身分（EUDI）", "個人身分資料 PID（SD-JWT VC）", "urn:eudi:pid:1：姓名、出生日期、國籍", "dcql",
+            sdJwt("urn:eudi:pid:1", listOf("family_name", "given_name", "birthdate", "nationalities"))),
+        VerifierPreset("eudi-pid-mdoc", "歐盟數位身分（EUDI）", "個人身分資料 PID（mdoc）", "eu.europa.ec.eudi.pid.1：姓名、出生日期、國籍、發證國與效期", "dcql",
+            mdoc(PID, mapOf(PID to listOf("family_name", "given_name", "birth_date", "nationality", "issuing_country", "expiry_date")))),
+        VerifierPreset("eudi-pid-age", "歐盟數位身分（EUDI）", "PID 年滿 18 歲", "只揭露 age_over_18", "dcql", mdoc(PID, mapOf(PID to listOf("age_over_18")))),
+        VerifierPreset("mdl-identity", "行動駕照（ISO 18013-5 mDL）", "駕照身分", "姓名、出生日期、相片、證號、發證機關與效期", "dcql",
+            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "birth_date", "portrait", "document_number", "issuing_country", "issuing_authority", "issue_date", "expiry_date")))),
+        VerifierPreset("mdl-driving", "行動駕照（ISO 18013-5 mDL）", "駕駛資格", "姓名、相片、駕駛類別與效期", "dcql",
+            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "portrait", "driving_privileges", "expiry_date")))),
+        VerifierPreset("mdl-age18", "行動駕照（ISO 18013-5 mDL）", "年滿 18 歲", "age_over_18 與相片", "dcql", mdoc(MDL, mapOf(MDL_NS to listOf("age_over_18", "portrait")))),
+        VerifierPreset("photo-id", "電子護照與 Photo ID", "Photo ID（ISO 23220）", "持卡人以電子護照建立的 Photo ID，附晶片檔案以重做被動驗證", "dcql",
+            mdoc(PHOTO_ID, mapOf(PHOTO_NS to listOf("family_name", "given_name", "birth_date", "portrait", "nationality", "issuing_country", "document_number", "expiry_date"),
+                PHOTO_DG to listOf("dg1", "dg2", "sod")))),
+        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附晶片證據", "dcql", sdJwt(TRAVEL_DERIVED_VCT, null)),
+        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由機關簽章文件衍生，可附 zkPDF 證明與時戳", "dcql", sdJwt(DOCUMENT_DERIVED_VCT, null)),
+        VerifierPreset("w3c-jwt", "W3C 可驗證憑證", "W3C VC（JWT，jwt_vc_json）", "VCDM 1.1 與 2.0 的 JWT 憑證，含 SD-JWT 包裝的 W3C 憑證；Microsoft Verified ID 卡片也是此格式", "dcql", w3c("jwt_vc_json"), typeInput = true),
+        VerifierPreset("w3c-ldp", "W3C 可驗證憑證", "W3C VC（JSON-LD，Data Integrity）", "ldp_vc：ECDSA、EdDSA 與 bbs-2023（選擇性揭露、假名）", "dcql", w3c("ldp_vc"), typeInput = true),
+        VerifierPreset("twdiw", "台灣數位憑證皮夾", "數位憑證皮夾卡片（官方方言）", "以官方查驗端的方言請求，填卡片類型代碼與欄位。因數發部系統更新未公開實作細節，數發部提供的憑證及驗證目前不支援，有需求請使用官方 App", "twdiw"),
+        VerifierPreset("moica", "台灣數位憑證皮夾", "自然人憑證自發卡（Bonds）", "持卡人以自然人憑證自行簽署的卡片", "moica"),
+        VerifierPreset("custom", "自訂", "自訂 DCQL", "直接編輯 DCQL，可同時要求多張證件（credential_sets）", "dcql", sdJwt("urn:eudi:pid:1", listOf("given_name"))),
+    )
+
+    fun json(): JsonArray = buildJsonArray {
+        all.forEach { p ->
+            addJsonObject {
+                put("id", p.id); put("group", p.group); put("title", p.title); put("detail", p.detail); put("kind", p.kind)
+                p.dcql?.let { put("dcql", it) }
+                if (p.typeInput) put("typeInput", true)
+            }
+        }
+    }
+}
+
+/** What a page asks the standard verifier for. */
+data class StandardAsk(
+    val dcql: JsonObject,
+    val title: String,
+    val purpose: String,
+    val policy: VerificationPolicy,
+    val risk: RiskLevel,
+    /** x509_san_dns, x509_hash or decentralized_identifier. */
+    val clientIdPrefix: String,
+    /** direct_post.jwt (encrypted) or direct_post. */
+    val responseMode: String,
+) {
+    val formats: Set<String> get() = (dcql["credentials"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("format") }.toSet()
+
+    companion object {
+        val FORMATS = setOf("mso_mdoc", "dc+sd-jwt", "vc+sd-jwt") + PresentationVerifier.JWT_VC_FORMATS + PresentationVerifier.LDP_FORMATS
+        val PREFIXES = listOf("x509_san_dns", "x509_hash", "decentralized_identifier")
+        private val ID = Regex("^[A-Za-z0-9_-]{1,40}$")
+        const val MAX_QUERIES = 8
+
+        /** The ask in a session request, or a message saying what is wrong. */
+        fun parse(body: JsonObject): Result<StandardAsk> = runCatching {
+            val dcql = body["dcql"] as? JsonObject ?: throw IllegalArgumentException("dcql is a DCQL query object")
+            val credentials = (dcql["credentials"] as? JsonArray)?.map { it as? JsonObject ?: throw IllegalArgumentException("Each credential query is an object") }
+                ?: throw IllegalArgumentException("dcql.credentials is required")
+            require(credentials.size in 1..MAX_QUERIES) { "Ask for 1 to $MAX_QUERIES credentials" }
+            require(credentials.mapNotNull { it.str("id") }.distinct().size == credentials.size) { "Every credential query needs a distinct id" }
+            credentials.forEach { q ->
+                require(ID.matches(q.str("id").orEmpty())) { "Query ids are letters, digits, _ and -" }
+                require(q.str("format") in FORMATS) { "Unsupported format ${q.str("format")}" }
+                if (q.str("format") == "mso_mdoc") require(q["meta"].let { it is JsonObject && it.str("doctype_value") != null }) { "An mdoc query needs meta.doctype_value" }
+            }
+            val accepted = (body["accept"] as? JsonArray)?.mapNotNull { e -> AssuranceLevel.entries.firstOrNull { it.name == (e as? JsonPrimitive)?.content } }?.toSet()
+                ?.takeIf { it.isNotEmpty() } ?: VerificationPolicy.DEFAULT
+            val risk = RiskLevel.entries.firstOrNull { it.name == body.str("risk") } ?: RiskLevel.MEDIUM
+            val prefix = body.str("clientIdPrefix")?.takeIf { it in PREFIXES } ?: PREFIXES.first()
+            val mode = if (body.str("responseMode") == "direct_post") "direct_post" else "direct_post.jwt"
+            val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
+            StandardAsk(dcql, clean(body.str("title"), 60) ?: "證件查驗", clean(body.str("purpose"), 100) ?: "身分查驗",
+                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode)
+        }
+    }
+}
+
+/**
+ * The standard web verifier (docs/DESIGN.md 3.6): OpenID4VP 1.0 with DCQL for every format the wallet holds (mdoc,
+ * SD-JWT VC, W3C VC as JWT and Data Integrity), by a request_uri link or QR code, and the W3C Digital Credentials API
+ * (OpenID4VP signed and unsigned, ISO/IEC 18013-7 Annex C). Requests are signed with the server's verifier
+ * certificate ([x509], x509_san_dns or x509_hash) or the verifier DID ([did]); responses are checked by core's
+ * [PresentationVerifier] and judged with the page's [VerificationPolicy]. Sessions and results live in memory only.
+ */
+class StandardVerifier(
+    private val publicUrl: String,
+    private val limits: VerifierLimits,
+    val x509: SigningIdentity,
+    private val did: TwdiwVerifier.Identity,
+    private val verifier: PresentationVerifier,
+) {
+    class Session(
+        val id: String,
+        val token: String,
+        val ask: StandardAsk,
+        val created: Instant,
+        val creator: String,
+        val dcApi: Boolean,
+        val verifierSession: VerifierSession,
+        val requestObject: String?,
+        val dcApiRequests: JsonArray?,
+        val links: List<WalletLink>,
+    ) {
+        @Volatile var result: JsonObject? = null
+        val expiresAt: Instant get() = created + TwdiwVerifier.LIFETIME
+        val deadline: Instant get() = expiresAt + TwdiwVerifier.RESULT_KEPT
+    }
+
+    sealed interface Created {
+        data class Ok(val session: Session) : Created
+        data class Refused(val message: String) : Created
+    }
+
+    private val sessions = ConcurrentHashMap<String, Session>()
+    private val random = SecureRandom()
+    private val host: String = URI(publicUrl).host
+
+    /** The page's origin, which a Digital Credentials API response is bound to. */
+    val origin: String = URI(publicUrl).let { u -> "${u.scheme}://${u.host}" + (if (u.port == -1) "" else ":${u.port}") }
+
+    val x509HashClientId: String get() = x509HashClientId(x509.chain.first().encoded.toByteArray())
+
+    fun signer(prefix: String): JwsSigner = when (prefix) {
+        "decentralized_identifier" -> DidJwsSigner(AsymmetricKey.AnonymousExplicit(did.key, Algorithm.ES256), did.did, DidKeys.verificationMethod(did.did))
+        "x509_hash" -> KeyJwsSigner(x509.key, x509HashClientId, x5c())
+        else -> KeyJwsSigner(x509.key, "x509_san_dns:$host", x5c())
+    }
+
+    private fun x5c(): Map<String, JsonElement> = mapOf("x5c" to buildJsonArray { add(x509.chain.first().encoded.toByteArray().toBase64()) })
+
+    /** Creates a link session (signed request by reference) or, with [dcApi], a Digital Credentials API session. */
+    suspend fun create(ask: StandardAsk, address: String, dcApi: Boolean): Created {
+        val now = Clock.System.now()
+        synchronized(sessions) {
+            sessions.values.removeIf { now > it.deadline }
+            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
+                return Created.Refused("Too many open sessions")
+            }
+        }
+        val id = token(16)
+        val signer = signer(ask.clientIdPrefix)
+        val session = if (dcApi) {
+            val request = DcApiRequests.build(DcApiRequests.PROTOCOLS, ask.dcql, origin, signer, x509.key)
+            Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, true, request.session, null, request.requests, emptyList())
+        } else {
+            val responseUri = "$publicUrl/api/vp/response/$id"
+            val encKey = if (ask.responseMode == "direct_post.jwt") Crypto.createEcPrivateKey(EcCurve.P256) else null
+            val nonce = token(32)
+            val state = token(16)
+            val spec = VerifierRequestSpec(
+                clientId = signer.clientId,
+                responseMode = ask.responseMode,
+                nonce = nonce,
+                dcqlQuery = ask.dcql,
+                responseUri = responseUri,
+                state = state,
+                encryptionKey = encKey,
+                extra = mapOf(
+                    "iat" to JsonPrimitive(now.epochSeconds),
+                    "exp" to JsonPrimitive((now + TwdiwVerifier.LIFETIME).epochSeconds),
+                ),
+            )
+            val jws = RequestObjectBuilder.sign(spec, signer)
+            val requestUri = "$publicUrl/api/vp/request/$id"
+            Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, false,
+                VerifierSession(nonce, signer.clientId, ask.responseMode, ask.dcql, responseUri, state, encKey), jws, null,
+                WalletLinks.standard(signer.clientId, requestUri, ask.formats))
+        }
+        synchronized(sessions) { sessions[id] = session }
+        return Created.Ok(session)
+    }
+
+    fun session(id: String, token: String?): Session? = sessions[id]?.takeIf {
+        token != null && MessageDigest.isEqual(it.token.encodeToByteArray(), token.encodeToByteArray()) && Clock.System.now() <= it.deadline
+    }
+
+    /** The signed request object of an open link session, or null when it is unknown, expired or answered. */
+    fun requestObject(id: String): String? =
+        sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt && it.result == null }?.requestObject
+
+    /** The holder's direct_post. Returns the error to answer with, or null when the response was taken. */
+    suspend fun respond(id: String, form: Map<String, String>): String? {
+        val s = sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt } ?: return "Unknown or expired request"
+        val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }
+            .getOrElse { PresentationVerification(emptyList(), "invalid_response", "response could not be verified") }
+        return store(s, verification)
+    }
+
+    /** A Digital Credentials API response (`{"protocol", "data"}`) the page received; returns the result or an error. */
+    suspend fun respondDcApi(s: Session, response: JsonObject): Result<JsonObject> {
+        if (!s.dcApi || Clock.System.now() > s.expiresAt) return Result.failure(IllegalStateException("Unknown or expired request"))
+        if (!DcApiRequests.known(response)) return Result.failure(IllegalArgumentException("Unsupported protocol"))
+        val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }
+            .getOrElse { PresentationVerification(emptyList(), "invalid_response", "response could not be verified") }
+        store(s, verification, response.str("protocol"))?.let { return Result.failure(IllegalStateException(it)) }
+        return Result.success(s.result!!)
+    }
+
+    private fun store(s: Session, v: PresentationVerification, protocol: String? = null): String? {
+        val result = resultJson(v, s.ask, protocol)
+        synchronized(s) {
+            if (s.result != null) return "This request was already answered"
+            s.result = result
+        }
+        // A response that verified, even with a negative verdict, is taken; only a broken one is refused.
+        return if (v.error != null) (v.errorDescription ?: v.error) else null
+    }
+
+    /** The verdict as the page shows it; disclosed values stay in memory only and are never logged. */
+    fun resultJson(v: PresentationVerification, ask: StandardAsk, protocol: String?): JsonObject = buildJsonObject {
+        val creds = v.credentials.map { c -> Triple(c, VerificationPolicy.assurance(c), ask.policy.evaluate(c, statusJudgedApart = true)) }
+        val accepted = v.passedAt(ask.risk) && creds.all { it.third.status == CheckStatus.PASS }
+        put("accepted", accepted)
+        put("summary", when {
+            v.error != null -> "出示內容無法驗證：" + (v.errorDescription ?: v.error)
+            v.credentials.isEmpty() -> "沒有收到任何證件"
+            accepted -> "通過：每一張證件都通過檢查，且符合接受的保證層級"
+            v.credentials.any { !it.passedExceptStatus } -> "未通過：有證件沒有通過檢查"
+            else -> "未通過：證件不符合接受的保證層級或狀態要求"
+        })
+        protocol?.let { put("protocol", it) }
+        put("risk", ask.risk.name)
+        put("testEnvironment", v.testEnvironmentOnly)
+        putJsonArray("sessionChecks") { v.sessionChecks.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
+        putJsonArray("credentials") {
+            creds.forEach { (c, level, rule) ->
+                addJsonObject {
+                    put("id", c.queryId); put("format", c.format); put("type", c.typeName)
+                    put("passed", c.passedAt(ask.risk) && rule.status == CheckStatus.PASS)
+                    level?.let { put("assurance", it.name); put("assuranceTitle", it.title) }
+                    putJsonObject("rule") { put("status", rule.status.name); put("detail", rule.detail) }
+                    val status = c.statusDecision(ask.risk)
+                    putJsonObject("status") { put("verdict", status.verdict.name); put("finding", status.finding.name) }
+                    putJsonObject("issuer") {
+                        put("tier", c.issuerTrust.tier.name)
+                        c.issuerTrust.environment?.let { put("environment", it.id) }
+                        c.issuerTrust.anchorName?.let { put("anchor", it) }
+                        put("official", c.issuerTrust.official)
+                    }
+                    putJsonArray("checks") { c.checks.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
+                    putJsonArray("evidence") { c.evidence.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
+                    putJsonArray("claims") {
+                        c.claims.forEach { (k, value) ->
+                            addJsonObject { put("name", k); put("value", if (value.length > MAX_VALUE) "（${value.length} 字元，未顯示）" else value) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Requests of a Digital Credentials API session, as navigator.credentials.get takes them. */
+    fun dcApiOptions(s: Session): JsonObject = buildJsonObject {
+        putJsonObject("digital") { put("requests", s.dcApiRequests ?: JsonArray(emptyList())) }
+    }
+
+    private fun token(bytes: Int): String = ByteArray(bytes).also(random::nextBytes).toBase64Url()
+
+    companion object {
+        const val MAX_VALUE = 600
+        const val DCQL_MAX_BYTES = 16 shl 10
+
+        fun parseJson(text: String): JsonObject? = runCatching { DiwJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+}
