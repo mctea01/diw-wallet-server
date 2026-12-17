@@ -296,6 +296,14 @@ class StandardVerifierTest {
 
         val w3c = Json.parseToJsonElement(client.create(w3cAsk("dcapi")).bodyAsText()).jsonObject
         assertEquals(listOf("openid4vp-v1-signed", "openid4vp-v1-unsigned"), protocols(w3c), "Annex C only carries mdoc")
+        val mixedAsk = buildJsonObject {
+            putJsonObject("dcql") {
+                put("credentials", JsonArray(mdocAsk().obj("dcql")!!["credentials"]!!.jsonArray + w3cAsk().obj("dcql")!!["credentials"]!!.jsonArray))
+            }
+            put("mode", "dcapi")
+        }
+        val mixed = Json.parseToJsonElement(client.create(mixedAsk).bodyAsText()).jsonObject
+        assertEquals(listOf("openid4vp-v1-signed", "openid4vp-v1-unsigned"), protocols(mixed), "Annex C is not offered when it cannot answer every query")
 
         // A response in no known protocol, or garbage, is refused and leaves the session open.
         val path = "/api/vp/sessions/${mdoc.str("sessionId")}/dcapi?token=${mdoc.str("token")}"

@@ -97,7 +97,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
 </section>
 <section id="dcwait" hidden>
   <h2>等待瀏覽器出示</h2>
-  <p class="hint">瀏覽器會列出可出示的皮夾與證件；同時送出 OpenID4VP 1.0（簽章與未簽章）與 ISO 18013-7 附錄 C 的請求，由皮夾選擇。</p>
+  <p class="hint">瀏覽器會列出可出示的皮夾與證件；同時送出 OpenID4VP 1.0（簽章與未簽章）的請求，只要求 mdoc 證件時另送 ISO 18013-7 附錄 C，由皮夾選擇。</p>
   <p class="center"><button class="secondary" id="dcCancel">取消</button></p>
 </section>
 <section id="done" hidden>
@@ -142,7 +142,7 @@ function choose(){
   $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput;
   $('dcapiHint').textContent = !dcql ? '數位憑證皮夾的官方方言不支援瀏覽器數位憑證 API。' :
     current.typeInput ? 'W3C 憑證不會出現在系統的數位憑證選擇器，請用 QR Code 或連結。' :
-    !hasDcApi ? '這個瀏覽器不支援數位憑證 API（需 Chrome 或 Edge 141 以上、Safari 26 以上）。' : 'mdoc 證件也會以 ISO 18013-7 附錄 C 請求。';
+    !hasDcApi ? '這個瀏覽器不支援數位憑證 API（需 Chrome 或 Edge 141 以上、Safari 26 以上）。' : '只要求 mdoc 證件時，也會以 ISO 18013-7 附錄 C 請求。';
 }
 function w3cEdit(){
   if (!current || !current.typeInput) return;
