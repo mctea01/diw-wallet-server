@@ -78,6 +78,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
   </div>
   <label for="purpose">查驗目的</label>
   <input type="text" id="purpose" maxlength="100" value="身分查驗">
+  <p class="hint">數位憑證皮夾的方言會把目的送給皮夾顯示；OpenID4VP 1.0 與 DCQL 沒有目的欄位，標準查驗只在本頁與結果中顯示。</p>
   ${if (needsCode) """<label for="code">存取碼</label><input type="password" id="code" autocomplete="off"><p class="hint">這台伺服器只供授權的查驗方使用。</p>""" else ""}
   <h2 style="margin-top:20px">3. 出示方式</h2>
   <button id="start">產生 QR Code 與開啟連結</button>
