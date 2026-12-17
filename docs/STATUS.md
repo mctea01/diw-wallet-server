@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-17（「最後更新」改為只寫一句；上一次變更 2026-12-12：原生執行檔加上 `-H:+AddAllCharsets`，修正 Windows 版啟動時的字元集警告）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-17（「最後更新」改為只寫一句；錢包子模組更新到 main a635ffe，只有相依套件更新）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
