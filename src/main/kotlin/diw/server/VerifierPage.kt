@@ -216,7 +216,7 @@ $('dcapi').addEventListener('click',function(){
   $('askError').hidden = true;
   var body;
   try { body = standardBody('dcapi'); } catch (e) { return fail(e); }
-  api = '/api/vp';
+  api = '/api/vp'; session = null;
   post('/api/vp/sessions', body).then(function(j){
     session = j; show('dcwait');
     return navigator.credentials.get({digital: j.dcApi.digital, mediation: 'required'});
@@ -224,7 +224,11 @@ $('dcapi').addEventListener('click',function(){
     if (!cred) throw new Error('沒有收到證件');
     var data = typeof cred.data === 'string' ? JSON.parse(cred.data) : cred.data;
     return post('/api/vp/sessions/' + session.sessionId + '/dcapi?token=' + encodeURIComponent(session.token), {protocol: cred.protocol, data: data});
-  }).then(function(j){ result(j.result); }).catch(function(e){ if (session) fail(e); });
+  }).then(function(j){ result(j.result); }).catch(function(e){
+    // Creating the session can fail (access code, busy); closing the system picker is a cancellation.
+    if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) e = new Error('已取消或未選擇證件');
+    fail(e);
+  });
 });
 function checksTable(title, list){
   var box = el('div');
