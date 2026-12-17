@@ -283,6 +283,8 @@ class StandardVerifierTest {
         assertEquals(HttpStatusCode.BadRequest, client.create(ask(buildJsonObject { put("id", "q"); put("format", "unknown") }), "code").status)
         assertEquals(HttpStatusCode.BadRequest, client.create(ask(buildJsonObject { put("id", "q"); put("format", "mso_mdoc") }), "code").status)
         assertEquals(HttpStatusCode.BadRequest, client.create(ask(buildJsonObject { put("id", "bad id"); put("format", "dc+sd-jwt") }), "code").status)
+        val noLevel = buildJsonObject { (w3cAsk() as Map<String, kotlinx.serialization.json.JsonElement>).forEach { (k, v) -> put(k, v) }; put("accept", JsonArray(emptyList())) }
+        assertEquals(HttpStatusCode.BadRequest, client.create(noLevel, "code").status, "an explicit empty policy is refused, not replaced by the default")
         // The government wallet's dialect offers its own app and this wallet.
         val twdiw = Json.parseToJsonElement(client.post("/api/oidvp/sessions") {
             contentType(ContentType.Application.Json); header("Authorization", "Bearer code")

@@ -158,6 +158,7 @@ function standardBody(mode){
   var dcql;
   try { dcql = JSON.parse($('dcql').value); } catch (e) { throw new Error('DCQL 不是正確的 JSON'); }
   var accept = Array.prototype.slice.call(document.querySelectorAll('input[name=accept]:checked')).map(function(c){return c.value;});
+  if (!accept.length) throw new Error('請至少勾選一個接受的保證層級');
   return {mode: mode, dcql: dcql, title: current.title, purpose: $('purpose').value, accept: accept, risk: $('risk').value,
     clientIdPrefix: $('prefix').value, responseMode: $('encrypt').checked ? 'direct_post.jwt' : 'direct_post'};
 }

@@ -212,8 +212,9 @@ data class StandardAsk(
                 require(q.str("format") in FORMATS) { "Unsupported format ${q.str("format")}" }
                 if (q.str("format") == "mso_mdoc") require(q["meta"].let { it is JsonObject && it.str("doctype_value") != null }) { "An mdoc query needs meta.doctype_value" }
             }
+            // Omitted means the default policy; an explicit list must name at least one level, or nothing could pass.
             val accepted = (body["accept"] as? JsonArray)?.mapNotNull { e -> AssuranceLevel.entries.firstOrNull { it.name == (e as? JsonPrimitive)?.content } }?.toSet()
-                ?.takeIf { it.isNotEmpty() } ?: VerificationPolicy.DEFAULT
+                ?.also { require(it.isNotEmpty()) { "Accept at least one assurance level" } } ?: VerificationPolicy.DEFAULT
             val risk = RiskLevel.entries.firstOrNull { it.name == body.str("risk") } ?: RiskLevel.MEDIUM
             val prefix = body.str("clientIdPrefix")?.takeIf { it in PREFIXES } ?: PREFIXES.first()
             val mode = if (body.str("responseMode") == "direct_post") "direct_post" else "direct_post.jwt"
@@ -261,6 +262,8 @@ class StandardVerifier(
     }
 
     private val sessions = ConcurrentHashMap<String, Session>()
+    /** Sessions being built, by creator address; guarded by the sessions lock. */
+    private val pending = HashMap<String, Int>()
     private val random = SecureRandom()
     private val host: String = URI(publicUrl).host
 
@@ -280,12 +283,24 @@ class StandardVerifier(
     /** Creates a link session (signed request by reference) or, with [dcApi], a Digital Credentials API session. */
     suspend fun create(ask: StandardAsk, address: String, dcApi: Boolean): Created {
         val now = Clock.System.now()
+        // Capacity is reserved under the same lock as the check, so concurrent requests cannot pass the limits together.
         synchronized(sessions) {
             sessions.values.removeIf { now > it.deadline }
-            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
+            if (sessions.size + pending.values.sum() >= limits.maxSessions ||
+                sessions.values.count { it.creator == address } + (pending[address] ?: 0) >= limits.perAddress
+            ) {
                 return Created.Refused("Too many open sessions")
             }
+            pending.merge(address, 1, Int::plus)
         }
+        try {
+            return Created.Ok(build(ask, address, dcApi, now))
+        } finally {
+            synchronized(sessions) { pending.computeIfPresent(address) { _, n -> (n - 1).takeIf { it > 0 } } }
+        }
+    }
+
+    private suspend fun build(ask: StandardAsk, address: String, dcApi: Boolean, now: Instant): Session {
         val id = token(16)
         val signer = signer(ask.clientIdPrefix)
         val session = if (dcApi) {
@@ -316,7 +331,7 @@ class StandardVerifier(
                 WalletLinks.standard(signer.clientId, requestUri, ask.formats))
         }
         synchronized(sessions) { sessions[id] = session }
-        return Created.Ok(session)
+        return session
     }
 
     fun session(id: String, token: String?): Session? = sessions[id]?.takeIf {
