@@ -111,7 +111,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     const val SCRIPT = """(function(){
 'use strict';
 var $ = function(id){return document.getElementById(id);};
-var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false;
+var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null;
 var CHECKS = {'signature and holder binding':'簽章與持有者綁定','issuer trust':'發行端信任','validFrom':'生效時間','validUntil':'到期時間','status':'撤銷狀態','KB-JWT aud':'金鑰綁定對象','KB-JWT iat':'金鑰綁定時間','key binding':'金鑰綁定','type':'類型','vct':'類型（vct）','requested claims':'要求的欄位','pseudonym':'假名','state':'state 參數','vp_token ids':'回應的證件代號','requested credentials':'要求的證件'};
 var STATUS = {PASS:'通過',FAIL:'未通過',WARN:'注意',UNKNOWN:'未知'};
 var LEVELS = {TRUSTED_ISSUER:'信任清單發行端',DOCUMENT_DERIVED:'機關文件衍生（zkPDF）',HOLDER_DERIVED:'持有人衍生',OTHER_ISSUER:'其他發行端',SANDBOX:'測試環境'};
@@ -217,18 +217,25 @@ $('dcapi').addEventListener('click',function(){
   var body;
   try { body = standardBody('dcapi'); } catch (e) { return fail(e); }
   api = '/api/vp'; session = null;
+  if (dcAttempt) dcAttempt.abort();
+  // Each attempt keeps its own session and abort signal, so a cancelled one can neither answer nor end a newer one.
+  var attempt = new AbortController(), mine = null;
+  dcAttempt = attempt;
   post('/api/vp/sessions', body).then(function(j){
-    session = j; show('dcwait');
-    return navigator.credentials.get({digital: j.dcApi.digital, mediation: 'required'});
+    if (attempt.signal.aborted) throw attempt.signal.reason || new Error('aborted');
+    mine = j; session = j; show('dcwait');
+    return navigator.credentials.get({digital: j.dcApi.digital, mediation: 'required', signal: attempt.signal});
   }).then(function(cred){
+    if (attempt.signal.aborted) throw attempt.signal.reason || new Error('aborted');
     if (!cred) throw new Error('沒有收到證件');
     var data = typeof cred.data === 'string' ? JSON.parse(cred.data) : cred.data;
-    return post('/api/vp/sessions/' + session.sessionId + '/dcapi?token=' + encodeURIComponent(session.token), {protocol: cred.protocol, data: data});
-  }).then(function(j){ result(j.result); }).catch(function(e){
+    return post('/api/vp/sessions/' + mine.sessionId + '/dcapi?token=' + encodeURIComponent(mine.token), {protocol: cred.protocol, data: data});
+  }).then(function(j){ if (!attempt.signal.aborted) result(j.result); }).catch(function(e){
+    if (attempt.signal.aborted) return;
     // Creating the session can fail (access code, busy); closing the system picker is a cancellation.
     if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) e = new Error('已取消或未選擇證件');
     fail(e);
-  });
+  }).then(function(){ if (dcAttempt === attempt) dcAttempt = null; });
 });
 function checksTable(title, list){
   var box = el('div');
@@ -287,7 +294,7 @@ function result(r){
   session = null; show('done');
 }
 $('cancel').addEventListener('click',function(){ session = null; clearTimeout(timer); show('ask'); });
-$('dcCancel').addEventListener('click',function(){ session = null; show('ask'); });
+$('dcCancel').addEventListener('click',function(){ if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; } session = null; show('ask'); });
 $('again').addEventListener('click',function(){ show('ask'); });
 fetch('/api/vp/presets').then(function(r){ return r.json(); }).then(function(j){
   standard = j.standard;
