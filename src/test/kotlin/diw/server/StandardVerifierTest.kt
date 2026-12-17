@@ -250,6 +250,38 @@ class StandardVerifierTest {
     }
 
     @Test
+    fun aKeyInTheHeaderThatIsNotTheClaimedHoldersIsRefused() = testApplication {
+        val issuer = Crypto.createEcPrivateKey(EcCurve.P256)
+        val issuerDid = DidKeys.didKeyJwkJcs(issuer.publicKey)
+        application { module(server(trusted { issuerDid })) }
+        val victim = holder()
+        val vc = credential(issuer, victim.did)
+        val attacker = Crypto.createEcPrivateKey(EcCurve.P256)
+        val s = Json.parseToJsonElement(client.create(w3cAsk()).bodyAsText()).jsonObject
+        val r = client.requestOf(s).payload
+        val now = Clock.System.now().epochSeconds
+        // Someone else's credential, signed with the presenter's own key carried in the header and the victim as iss.
+        val forged = signJws(
+            buildJsonObject { put("alg", "ES256"); put("typ", "JWT"); put("jwk", attacker.publicKey.toJwk()) },
+            buildJsonObject {
+                put("iss", victim.did); put("aud", r.str("client_id")); put("nonce", r.str("nonce")); put("iat", now)
+                putJsonObject("vp") {
+                    putJsonArray("type") { add("VerifiablePresentation") }
+                    putJsonArray("verifiableCredential") { add(vc) }
+                }
+            },
+            AsymmetricKey.AnonymousExplicit(attacker, Algorithm.ES256),
+        )
+        client.post(Url(r.str("response_uri")!!).encodedPath) {
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody(listOf("vp_token" to buildJsonObject { putJsonArray("employee") { add(forged) } }.toString(), "state" to r.str("state")!!).formUrlEncode())
+        }
+        val result = client.json("/api/vp/sessions/${s.str("sessionId")}?token=${s.str("token")}").obj("result")!!
+        assertFalse(result["accepted"]!!.jsonPrimitive.content.toBoolean(), result.toString())
+        assertTrue("not a key of" in result.toString(), result.toString())
+    }
+
+    @Test
     fun digitalCredentialsApiRequestsCarryEveryProtocolTheQueryAllows() = testApplication {
         application { module(server(trusted { "x" })) }
         fun protocols(s: JsonObject) = s.obj("dcApi")!!.obj("digital")!!["requests"]!!.jsonArray.map { it.jsonObject.str("protocol") }
