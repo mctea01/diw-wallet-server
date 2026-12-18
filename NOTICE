@@ -69,8 +69,9 @@ update this file in the same change.
 
 - zkTLS template packs are downloaded from the wallet project's releases and
   verified against the public keys pinned in the wallet's core.
-- With bonds_age_verify the server downloads the openac-age-v1 assets (Bonds
-  R1CS and keys, compiled from zkID circuits and circomlib templates). They
+- With bonds_age_verify the server downloads the verifying keys of the
+  openac-age-v2 (zkID 6.0.0) and openac-age-v1 (Bonds-compatible zkID 5.0.0)
+  assets, compiled from zkID circuits and circomlib templates. They
   are distributed separately under GPL-3.0 and are not linked into the
   server; see wallet/NOTICE for the corresponding source.
 - With verifier_zk the server downloads the zkPDF verification keys from the

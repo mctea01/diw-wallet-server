@@ -93,11 +93,12 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | GET | `/api/zkp/config` | 可用模式（`relay`，主機可驗證時加 `server`） |
 | POST | `/api/zkp/sessions` | 建立請求，回傳請求 QR 內容與輪詢權杖 |
 | POST | `/api/zkp/response/{id}` | 持有人送出證明包（上限 6 MB），回覆判定 |
-| GET | `/api/zkp/sessions/{id}?token=` | 狀態；轉送模式下回傳待驗的證明包 |
+| GET | `/api/zkp/sessions/{id}?token=` | 狀態；轉送模式下回傳待驗的證明包；收到證明後附 `packageVersion`，是 1（Bonds 相容）時另附 `notice` 提示 |
 | POST | `/api/zkp/sessions/{id}/verdict?token=` | 轉送模式下查驗方手機回傳判定，再轉給持有人 |
 
 - 轉送模式（預設）：主機不驗證，只把證明包交給建立請求的查驗方，再把判定交回持有人。證明包只含證明，不含出生日期；回覆後即丟棄。
-- 主機驗證（`bonds_age_verify=true`）：需要含 OpenAC 的原生程式庫，啟動時把兩把驗證金鑰（以釘選雜湊）安裝到資料目錄，完成前只轉送。一次只驗一個，忙碌時回 503 讓持有人重送。政府卡的發卡者需在 TWDIW 信任清單（T2 以上），自發卡標示為自我聲明。
+- 主機驗證（`bonds_age_verify=true`）：需要含 OpenAC 的原生程式庫，啟動時把兩版各兩把驗證金鑰（以釘選雜湊）安裝到資料目錄，至少一版完成前只轉送。一次只驗一個，忙碌時回 503 讓持有人重送。政府卡的發卡者需在 TWDIW 信任清單（T2 以上），自發卡標示為自我聲明。
+- 證明版本：證明包 version 1 是 Bonds 的 zkID 5.0.0（openac-age-v1），2 是 zkID 6.0.0（openac-age-v2，本錢包預設）。請求的 `z` 是查驗方可接受的最新版本：轉送模式用建立請求時送來的 `z`（整數 1 或 2，省略為 2，其他值回 400），因為驗證在查驗方手機上；主機驗證用已安裝金鑰中最新的版本，`z` 不影響。`z` 為 1 時請求與 Bonds 的完全相同（不帶 `z`）。主機驗證會安裝兩版的驗證金鑰，依證明包的 version 選用；收到 version 1 時接受並在狀態加註提示，方便查驗方知道對方用的是舊版。`/api/zkp/config` 列出 `packageVersions` 與主機驗證的 `serverMaxPackageVersion`。
 - 限制：同時請求數 64、每個位址 8 個；請求 5 分鐘到期。
 
 ### 3.6 網頁查驗端（`verifier`）

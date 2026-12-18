@@ -9,6 +9,7 @@ import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.profile.twdiw.TwdiwTrustList
 import diw.wallet.core.trust.DidTrust
 import diw.wallet.core.zk.OpenAcAgeVerifier
+import diw.wallet.core.zk.OpenAcProfile
 import diw.wallet.core.trust.BuiltInAnchors
 import diw.wallet.core.zk.ZkBackend
 import diw.wallet.core.zk.ZkTemplatePack
@@ -382,16 +383,22 @@ class Server(
         }
         scope.launch(Dispatchers.IO) {
             val store = FileZkAssetStore.bundled(File(config.dataDir, "zk-assets"), http)
-            for (id in OpenAcAgeNativeVerifier.KEYS) {
-                if (store.path(id) != null) continue
-                log.info("Installing {}", id)
-                if (store.download(id) { _, _ -> } !is ZkResult.Ok) {
-                    log.warn("Could not install {}; relaying only", id)
-                    return@launch
+            // Both profiles: zkID 6.0.0 (openac-age-v2), which this wallet proves with, and Bonds' zkID 5.0.0 (openac-age-v1).
+            val ready = OpenAcProfile.entries.filter { profile ->
+                OpenAcAgeNativeVerifier.KEYS.map(profile::assetId).all { id ->
+                    if (store.path(id) != null) return@all true
+                    log.info("Installing {}", id)
+                    (store.download(id) { _, _ -> } is ZkResult.Ok).also { if (!it) log.warn("Could not install {}", id) }
                 }
             }
-            nativeAgeVerifier = OpenAcAgeNativeVerifier(store, File(config.dataDir, "zk-verify"))
-            log.info("Bonds age proofs are verified here")
+            if (ready.isEmpty()) {
+                log.warn("No OpenAC verifying keys are installed; relaying only")
+                return@launch
+            }
+            val verifier = OpenAcAgeNativeVerifier(store, File(config.dataDir, "zk-verify"))
+            nativeAgeVerifier = verifier
+            log.info("Bonds age proofs are verified here: {}; requests ask for package version {} at most",
+                ready.joinToString { it.group }, verifier.maxPackageVersion)
         }
     }
 }

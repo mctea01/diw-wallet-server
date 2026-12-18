@@ -10,6 +10,7 @@ import diw.wallet.core.trust.DidTrust
 import diw.wallet.core.trust.TrustTier
 import diw.wallet.core.util.str
 import diw.wallet.core.zk.OpenAcAgeVerifier
+import diw.wallet.core.zk.OpenAcProfile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.plugins.origin
@@ -46,7 +47,9 @@ data class BondsAgeLimits(
  * section 7.1). In "relay" mode the session's creator, a wallet acting as verifier, fetches the package with its token,
  * verifies it on its own device and posts the verdict, which goes back to the holder still waiting on its POST. In
  * "server" mode [engine] checks the proofs here, one at a time; a government card's issuer must be at T2 or better in
- * [didTrust]. Sessions live in memory only and nothing is logged.
+ * [didTrust]. A request names the newest package version the checking side accepts (z): the relaying wallet's own in
+ * relay mode, the newest profile whose keys are installed here in server mode. Package version 1 (Bonds' zkID 5.0.0)
+ * is always accepted and noted. Sessions live in memory only and nothing is logged.
  */
 class BondsAge(
     private val publicUrl: String,
@@ -58,6 +61,8 @@ class BondsAge(
 ) {
     class Session(val id: String, val token: String, val request: BondsAgeRequest, val relay: Boolean, val creator: String) {
         @Volatile var pkg: String? = null
+        /** The proof profile of the posted package, once one came. */
+        @Volatile var profile: OpenAcProfile? = null
         val verdict = CompletableDeferred<BondsAgeVerdict>()
         val deadline: Instant get() = request.expiresAt + GRACE
     }
@@ -73,10 +78,15 @@ class BondsAge(
 
     val serverVerification: Boolean get() = engine() != null
 
+    /** The newest package version this server's own verifier checks. */
+    val serverMaxPackageVersion: Int get() = engine()?.maxPackageVersion ?: OpenAcProfile.DEFAULT.packageVersion
+
     /** Sessions waiting or in use. */
     val size: Int get() = sessions.size
 
-    fun create(source: BondsCredentialSource, minimumAge: Int, purpose: String, relay: Boolean, address: String): Created {
+    /** [maxPackageVersion] is the newest proof the checking side accepts: the relaying wallet's z, else this server's. */
+    fun create(source: BondsCredentialSource, minimumAge: Int, purpose: String, relay: Boolean, address: String,
+               maxPackageVersion: Int = serverMaxPackageVersion): Created {
         if (!relay && !serverVerification) {
             return Created.Refused(HttpStatusCode.ServiceUnavailable, "unavailable", "This server does not verify proofs; use relay")
         }
@@ -87,7 +97,8 @@ class BondsAge(
                 return Created.Refused(HttpStatusCode.TooManyRequests, "busy", "Too many open sessions")
             }
             val id = token(16)
-            val request = BondsAgeRequest.create(minimumAge, source, purpose, "$publicUrl/api/zkp/response/$id", now)
+            val request = BondsAgeRequest.create(minimumAge, source, purpose, "$publicUrl/api/zkp/response/$id", now,
+                maxPackageVersion = maxPackageVersion)
             return Created.Ok(Session(id, token(32), request, relay, address).also { sessions[id] = it })
         }
     }
@@ -106,6 +117,7 @@ class BondsAge(
         val conflict = HttpStatusCode.Conflict to failed("這個查驗請求已收到證明")
         if (s.relay) {
             if (!claim(s, body)) return conflict
+            s.profile = pkg.profile
             try {
                 val verdict = withTimeoutOrNull(RELAY_WAIT) { s.verdict.await() }
                     ?: return HttpStatusCode.GatewayTimeout to failed("查驗方沒有在時限內回覆")
@@ -120,11 +132,13 @@ class BondsAge(
         if (!verifying.tryAcquire()) return HttpStatusCode.ServiceUnavailable to failed("查驗端忙碌中，請稍後再試")
         try {
             if (!claim(s, ANSWERED)) return conflict
+            s.profile = pkg.profile
             val verdict = try {
                 BondsAgeVerifier.verify(pkg, engine, resolver, didTrust, TrustTier.T2).verdict()
             } catch (_: Exception) {
                 // The engine failed, not the proof: the holder may post again.
                 s.pkg = null
+                s.profile = null
                 return HttpStatusCode.BadGateway to failed("驗證後端發生錯誤")
             }
             s.verdict.complete(verdict)
@@ -148,6 +162,8 @@ class BondsAge(
     private fun failed(reason: String) = BondsAgeVerdict("failed", false, reason, null, null)
 
     companion object {
+        /** Shown to the session's creator when the holder answered with Bonds' older proof. */
+        const val LEGACY_NOTICE = "對方用的是舊版（Bonds 相容，zkID 5.0.0）證明；本錢包與服務端已改用新版（zkID 6.0.0）"
         val RELAY_WAIT = 75.seconds
         val GRACE = 60.seconds
         private const val ANSWERED = ""
@@ -166,6 +182,8 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
             }
             put("requestLifetimeMs", BondsAgeRequest.LIFETIME.inWholeMilliseconds)
             putJsonArray("minimumAgeRange") { add(JsonPrimitive(1)); add(JsonPrimitive(120)) }
+            putJsonArray("packageVersions") { OpenAcProfile.entries.forEach { add(JsonPrimitive(it.packageVersion)) } }
+            if (server) put("serverMaxPackageVersion", service.serverMaxPackageVersion)
         })
     }
     post("/api/zkp/sessions") {
@@ -183,7 +201,12 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
             "server", null -> false
             else -> return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "mode is server or relay")
         }
-        when (val created = service.create(source, age, body.str("purpose").orEmpty(), relay, call.request.origin.remoteAddress)) {
+        // A relaying wallet names the newest proof it checks; in server mode the keys installed here decide.
+        val newest = OpenAcProfile.DEFAULT.packageVersion
+        val z = body["z"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() ?: 0 } ?: newest
+        if (z !in 1..newest) return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "z is 1 to $newest")
+        val max = if (relay) z else service.serverMaxPackageVersion
+        when (val created = service.create(source, age, body.str("purpose").orEmpty(), relay, call.request.origin.remoteAddress, max)) {
             is BondsAge.Created.Refused -> call.respondError(created.status, created.error, created.description)
             is BondsAge.Created.Ok -> {
                 val s = created.session
@@ -213,6 +236,10 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
         call.respondJson(buildJsonObject {
             put("state", if (verdict != null) "done" else if (s.pkg != null) "received" else "waiting")
             if (s.relay && verdict == null) pkg?.let { put("package", it) }
+            s.profile?.let { p ->
+                put("packageVersion", p.packageVersion)
+                if (p == OpenAcProfile.BONDS_V1) put("notice", BondsAge.LEGACY_NOTICE)
+            }
             verdict?.let { put("verdict", Json.parseToJsonElement(it.encode())) }
         })
     }
