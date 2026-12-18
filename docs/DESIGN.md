@@ -285,6 +285,8 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 來源優先順序：平台預設（`DIW_PLATFORM`：`host`、`container`、`compose`、`cloudrun`、`cloudflare`，只影響 `listen_host`、`data_dir`、`trust_forwarded`、`signing_generate`）、設定內容（`DIW_CONFIG_TEXT`，否則 `DIW_CONFIG` 指定的檔案或 `/etc/diw-server/server.conf`）、環境變數 `DIW_<鍵>`，最後 `PORT`（只在未設定 `listen_port` 時）。
 - 設定摘要：`settingsSha256` 是所有非部署、非秘密設定的實際值（含預設值）的 SHA-256，出現在 `/info`、啟動紀錄與 `diw-server config`。同一份設定部署到不同平台，摘要相同。
 - 各鍵的說明與預設值見 `deploy/server.conf.example`（由程式產生，不另外維護表格）。
+- 舊版設定檔升級（2026-12-18，使用者要求升級後不必重新設定、範本註解保留）：`ConfigUpgrade.kt` 以目前的範本版面重寫舊檔。值照原文保留；舊檔沒提到的鍵以註解列出；使用者註解掛在它下面的那個鍵上；範本自己的行（檔頭、分組標題、與目前說明相同的行，以及在範本版面的檔案中、與該鍵說明字詞重疊至少一半的那一行）換成新版；不讀的行註解後移到最後一節。結果可重複套用而不再變化，所以能在每次啟動前執行。鍵改名記在 `ConfigKeys.renamed`，讀取與升級都接受舊名稱。
+- 何時改寫：啟動時（`config_upgrade=auto`，部署相關鍵，不進摘要）在程式能寫入檔案與目錄時改寫並留下 `.bak`；systemd 的服務沒有 `/etc` 寫入權限，由服務檔的 `ExecStartPre=-+... config-upgrade --auto` 以 root 執行；compose 與雲端平台的服務看不到檔案，只能手動執行指令（雲端平台以 `config-upgrade -` 轉換）。檔案含未知鍵時啟動不自動改寫，維持「未知鍵拒絕啟動」，以免打錯字被默默註解掉。
 
 ### 5.6 原生執行檔（實驗）
 
