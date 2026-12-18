@@ -94,6 +94,23 @@ class ConfigUpgradeTest {
     }
 
     @Test
+    fun aHeaderWithoutABlankLineAfterItLosesNoSetting() {
+        // The header runs straight into settings, with or without a group heading in between.
+        val template = ConfigKeys.template()
+        val headerEnd = template.indexOf("\n\n")
+        val noBlank = template.removeRange(headerEnd, headerEnd + 1)
+        val noHeading = template.replaceFirst("\n\n# --- General ---\n", "\n")
+            .replace("DIW_PUBLIC_URL=https://diw.example.org", "DIW_PUBLIC_URL=https://diw.test.example")
+        val direct = template.substring(0, headerEnd) + "\nDIW_PUBLIC_URL=https://diw.test.example\nDIW_FEATURES=relay,bonds-age\n"
+        for (old in listOf(noBlank, noHeading, direct)) {
+            val result = ConfigUpgrade.upgrade(old)
+            assertEquals(ServerConfig.parseFile(old, "old"), result.values, old)
+            assertTrue(ConfigUpgrade.keepsValues(old, result))
+            assertStable(result)
+        }
+    }
+
+    @Test
     fun handWrittenExamplesKeepEveryValueAndComment() {
         val examples = File(root, "deploy/examples").listFiles { f -> f.name.endsWith(".conf") }.orEmpty()
         assertTrue(examples.isNotEmpty())

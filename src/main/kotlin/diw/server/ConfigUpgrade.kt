@@ -66,9 +66,14 @@ object ConfigUpgrade {
         val layout = lines.firstOrNull { it.isNotBlank() }?.trim()?.startsWith("# ${ConfigKeys.TITLE}") == true
         var i = 0
         if (layout) {
-            // The header: the first block of lines, up to the first blank line.
+            // The header: the plain comment lines from the title on, up to a blank line, a group heading or any setting
+            // (active or commented out), so a file without the blank line after its header loses nothing.
             while (i < lines.size && lines[i].isBlank()) i++
-            while (i < lines.size && lines[i].isNotBlank()) i++
+            while (i < lines.size) {
+                val line = lines[i].trim()
+                if (!line.startsWith("#") || GROUP.matches(line) || COMMENTED.matches(line.removePrefix("#").trim())) break
+                i++
+            }
         }
         val active = HashMap<String, String>()
         val alternates = HashMap<String, MutableList<String>>()
@@ -159,6 +164,13 @@ object ConfigUpgrade {
         )
     }
 
+    /**
+     * Whether the rewritten file sets exactly what [old] sets, as the server reads both. A file the server cannot read
+     * (unknown keys) has nothing to compare; its readable lines are checked by the tests.
+     */
+    fun keepsValues(old: String, result: Result): Boolean =
+        runCatching { ServerConfig.parseFile(old, "old settings") }.map { it == result.values }.getOrDefault(true)
+
     /** One line about what changes, for the log and the command. */
     fun summary(result: Result): String {
         val parts = ArrayList<String>()
@@ -202,6 +214,9 @@ object ConfigUpgrade {
             return null
         }
         if (!result.changed || result.unknown.isNotEmpty()) return null
+        if (!keepsValues(text ?: file!!.readText(Charsets.UTF_8), result)) {
+            return Notice(true, "Not rewriting the settings: the new layout would read differently from the old one; please report this")
+        }
         val mode = (env[ConfigKeys.get("config_upgrade")!!.env] ?: result.values["config_upgrade"])?.trim()?.lowercase()
         if (mode != null && mode != "auto" && mode != "off") return null
         val summary = summary(result)
@@ -266,6 +281,7 @@ object ConfigUpgrade {
             println("${file.path} is from an earlier version: ${summary(result)}")
             exitProcess(1)
         }
+        if (!keepsValues(file.readText(Charsets.UTF_8), result)) fail("not rewriting ${file.path}: the new layout would read differently from the old one; please report this")
         val backup = try {
             write(file, result)
         } catch (e: Exception) {
