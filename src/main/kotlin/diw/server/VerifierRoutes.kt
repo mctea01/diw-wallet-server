@@ -9,11 +9,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.parseQueryString
 import io.ktor.server.plugins.origin
 import io.ktor.server.response.header
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -34,7 +36,13 @@ internal fun qrSvg(text: String): String {
 internal fun TwdiwVerifier.links(s: TwdiwVerifier.Session): List<WalletLink> =
     WalletLinks.twdiw(did, requestUri(s), s.ask.kind == VerifierAsk.Kind.MOICA)
 
-fun Route.verifierRoutes(verifier: TwdiwVerifier, standard: StandardVerifier?, accessToken: String?) {
+fun Route.verifierRoutes(
+    verifier: TwdiwVerifier,
+    standard: StandardVerifier?,
+    accessToken: String?,
+    zk: VerifierZk? = null,
+    zkPassport: ZkPassportWeb? = null,
+) {
     val tokenHash = accessToken?.let { MessageDigest.getInstance("SHA-256").digest(it.encodeToByteArray()) }
     fun headersOk(header: String?): Boolean {
         if (tokenHash == null) return true
@@ -56,12 +64,32 @@ fun Route.verifierRoutes(verifier: TwdiwVerifier, standard: StandardVerifier?, a
         call.response.header("Content-Security-Policy", csp)
         call.respondText(VerifierPage.PRIVACY, html)
     }
+    val zkWeb = zk != null && ZkWebAssets.available
     get("/api/vp/presets") {
         call.respondJson(buildJsonObject {
-            put("presets", VerifierPresets.json())
+            put("presets", if (zkPassport?.available?.invoke() != true) VerifierPresets.json() else JsonArray(VerifierPresets.json() + VerifierPresets.zkPassport()))
             put("standard", standard != null)
+            put("zkWeb", zkWeb)
+            if (zkWeb) put("zkWebReleases", ZkWebAssets.releases())
         })
     }
+    if (zkWeb) {
+        // The worker and Barretenberg's WebAssembly; the worker's own policy lets it compile WebAssembly, the page's does not.
+        get("/verify/zk/{release}/{file}") {
+            val name = call.parameters["file"].orEmpty()
+            val bytes = ZkWebAssets.file(call.parameters["release"].orEmpty(), name)
+                ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+            call.response.header("Cache-Control", "public, max-age=86400")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            if (name.endsWith(".js")) {
+                call.response.header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'")
+                call.respondBytes(bytes, ContentType.Text.JavaScript)
+            } else {
+                call.respondBytes(bytes, ContentType.Application.OctetStream)
+            }
+        }
+    }
+    if (zkPassport != null) zkPassportRoutes(zkPassport, zk, ::headersOk)
 
     // The government wallet's dialect (TWDIW cards, Bonds' self-issued card).
     post("/api/oidvp/sessions") {
@@ -125,11 +153,75 @@ fun Route.verifierRoutes(verifier: TwdiwVerifier, standard: StandardVerifier?, a
         call.respondText(qrSvg(link), ContentType.Image.SVG)
     }
 
-    if (standard != null) standardVerifierRoutes(standard, ::headersOk)
+    if (standard != null) standardVerifierRoutes(standard, ::headersOk, zk?.takeIf { zkWeb })
+}
+
+/** zkPassport on the web verifier: a request link and QR code, the state by polling, and the checked proofs. */
+private fun Route.zkPassportRoutes(web: ZkPassportWeb, zk: VerifierZk?, headersOk: (String?) -> Boolean) {
+    post("/api/zkpassport/sessions") {
+        if (!headersOk(call.request.headers["Authorization"])) {
+            return@post call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Access code required")
+        }
+        val body = call.receiveLimited(16 shl 10)?.let { StandardVerifier.parseJson(it) }
+            ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
+        val ask = ZkPassportAsk.parse(body).getOrElse {
+            return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
+        }
+        if (!web.available()) {
+            return@post call.respondError(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library cannot verify zkPassport proofs")
+        }
+        when (val created = web.create(ask, call.request.origin.remoteAddress)) {
+            is ZkPassportWeb.Created.Refused -> call.respondError(HttpStatusCode.TooManyRequests, "busy", created.message)
+            is ZkPassportWeb.Created.Ok -> call.respondJson(buildJsonObject {
+                put("sessionId", created.session.id)
+                put("token", created.session.token)
+                put("expiresAt", created.session.expiresAt.toEpochMilliseconds())
+            })
+        }
+    }
+    get("/api/zkpassport/sessions/{id}") {
+        val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        call.response.header("Cache-Control", "no-store")
+        call.respondJson(web.json(s))
+    }
+    get("/api/zkpassport/sessions/{id}/qr.svg") {
+        val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        val url = web.url(s) ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        val links = ZkPassportWeb.links(url)
+        val link = links.firstOrNull { it.id == call.request.queryParameters["link"] && !it.url.startsWith("intent:") } ?: links.first()
+        call.response.header("Cache-Control", "no-store")
+        call.respondText(qrSvg(link.url), ContentType.Image.SVG)
+    }
+    post("/api/zkpassport/sessions/{id}/cancel") {
+        val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        web.cancel(s)
+        call.respondJson(buildJsonObject { put("state", "cancelled") })
+    }
+    if (zk != null && ZkWebAssets.available) {
+        get("/api/zkpassport/sessions/{id}/proofs") {
+            val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+                ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+            call.response.header("Cache-Control", "no-store")
+            call.respondJson(buildJsonObject { put("proofs", zk.json(web.proofs(s))) })
+        }
+    }
 }
 
 /** The standard verifier: OpenID4VP 1.0 links and QR codes, and the Digital Credentials API. */
-private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: (String?) -> Boolean) {
+private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: (String?) -> Boolean, zk: VerifierZk?) {
+    if (zk != null) {
+        // The zero-knowledge proofs behind an answered session's verdict, with their keys, for the page's browser check.
+        get("/api/vp/sessions/{id}/proofs") {
+            val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+                ?.takeIf { it.result != null }
+                ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown, expired or unanswered session")
+            call.response.header("Cache-Control", "no-store")
+            call.respondJson(buildJsonObject { put("proofs", zk.json(s.proofs)) })
+        }
+    }
     post("/api/vp/sessions") {
         if (!headersOk(call.request.headers["Authorization"])) {
             return@post call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Access code required")

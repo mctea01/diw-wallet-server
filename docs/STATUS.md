@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-17（網頁查驗端擴充為錢包支援的全部證件類型，以 OpenID4VP 1.0 與 DCQL 查驗，並提供 QR Code、直接開啟本錢包或官方 App、瀏覽器數位憑證 API 三種出示方式；錢包子模組指向錢包 PR 的 core 變更）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-18（網頁查驗端可選的 `verifier_zk`：以原生程式庫驗證 zkPDF 與 zkPassport 零知識證明，並可在瀏覽器以 Barretenberg 官方 WebAssembly 再驗一次）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -13,7 +13,7 @@
 - S3 之後加入的可選功能都已在 main：Bonds 年齡查驗主機、網頁查驗端、行動自然人憑證簽署、信任聯盟、本專案 OPRF、Play Integrity、自己的 zkPassport 證明器、臨時證明器、GraalVM 原生執行檔（實驗）；OpenID4VP 轉送信箱在錢包 P5 的 PR 中（見第 4 節）。
 - 沒有任何一種部署方式有實機驗收紀錄，見第 4 節。
 - 錢包以 git submodule 釘選在 `wallet/`，釘的是錢包 main 上的 commit（錢包 PR #173 的工具鏈升級：錢包改用 AGP 9.5 與 Gradle 9，服務端引入錢包建置，所以兩邊的 Gradle 要一起升到 9.x）。
-- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。
+- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`、`verifier_zk` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。
 
 ## 2. 功能狀態
 
@@ -24,7 +24,7 @@
 | 中繼 `/zktls/relay/{room}` | `relay`（預設） | 可用 | `ServerTest` | 只轉送端對端加密的資料；超過 `relay_max_frame_kb` 很多的訊框（Ktor 讀取上限）也以「Room limit」結束（2026-11-21 修正，之前誤報「Room expired」） |
 | zkTLS 查驗主機與網頁證明回執 | `zktls` | 可用 | `ZkTlsHostTest`（原生 TLSNotary 端對端） | 需要含 `tlsn` 的原生程式庫 |
 | Bonds 年齡查驗主機 `/api/zkp/*` | `bonds-age` | 可用 | `BondsAgeTest` | 預設只轉送；主機驗證需載入 432 MB 驗證金鑰，不適合 1 GB 主機 |
-| 網頁查驗端 `/verify` | `verifier` | 可用 | `VerifierTest`、`StandardVerifierTest`（W3C JWT 憑證端對端、加密回應、數位憑證 API 請求） | 錢包支援的全部證件：OpenID4VP 1.0 與 DCQL（mdoc、SD-JWT VC、W3C JWT 與 Data Integrity），以 QR Code、直接開啟本錢包或其他皮夾、瀏覽器數位憑證 API（含 ISO 18013-7 附錄 C）出示；數位憑證皮夾卡片與 Bonds 自發卡沿用官方方言，可直接開啟官方 App；mdoc 零知識證明不提供 |
+| 網頁查驗端 `/verify` | `verifier` | 可用 | `VerifierTest`、`StandardVerifierTest`（W3C JWT 憑證端對端、加密回應、數位憑證 API 請求） | 錢包支援的全部證件：OpenID4VP 1.0 與 DCQL（mdoc、SD-JWT VC、W3C JWT 與 Data Integrity），以 QR Code、直接開啟本錢包或其他皮夾、瀏覽器數位憑證 API（含 ISO 18013-7 附錄 C）出示；數位憑證皮夾卡片與 Bonds 自發卡沿用官方方言，可直接開啟官方 App；mdoc 零知識證明不提供。`verifier_zk`（可選，需要含 UltraHonk 的原生程式庫）驗 zkPDF 證據與 zkPassport 回應（`VerifierZkTest` 以模擬的 zkPassport 工作階段測試；真實證明的驗證沿用錢包 core 的測試），並提供瀏覽器 WASM 重新驗證（`web/zk` 的 `node --test`，以 Chromium 在頁面 CSP 下實測 bb 6.0.0 與 5.0.0 的有效與竄改證明） |
 | 行動自然人憑證簽署 `/twfido/sign` | `twfido` | 可用；沒有以真實 SP 帳號驗收 | `TwFidoHostTest`（本機模擬的內政部服務） | 需要內政部核發的 SP 帳號 |
 | 信任聯盟（OpenID Federation 1.0） | `federation` | 可用 | `FederationTest` | 可當下級，也可當上級 |
 | 本專案 OPRF `/oprf/v1/*` | `oprf` | 可用 | `OprfHostTest` | 需要含 `oprf` 的原生程式庫 |
@@ -73,6 +73,7 @@
 - 以真實的內政部 SP 帳號完成行動自然人憑證簽署。
 - 自己的 zkPassport 證明器與臨時證明器搭配實體護照與手機，含 FaceMatch 的真實金鑰證明憑證鏈。
 - 兩台手機透過 OpenID4VP 轉送信箱完成線上查驗。
+- 網頁查驗端的 `verifier_zk`：以完整版原生程式庫對真實的文件衍生憑證（zkPDF）與 zkPassport 回應（官方 App 與本錢包）驗證，並在 Chrome、Safari、Firefox 執行瀏覽器 WASM 重新驗證。
 - 網頁查驗端以實際皮夾出示：本錢包、EUDI 參考皮夾與 Multipaz 皮夾掃描或直接開啟、Chrome／Safari 的數位憑證 API（含附錄 C 的 mdoc）。自動測試只以模擬持卡人涵蓋 W3C JWT 憑證，mdoc、SD-JWT VC 與附錄 C 回應的驗證沿用錢包 core 的測試。
 - 臨時證明器在真正的 Windows、macOS 與 Linux ARM64 上執行。
 - 在實際主機上升級舊設定檔：systemd 服務檔的 `ExecStartPre`（`-+` 前綴與 `env -u`）、compose 的 `config-upgrade` 指令與原生執行檔版。
@@ -93,6 +94,7 @@
 | Bouncy Castle | 1.87（與錢包相同） |
 | JDK | 21（jlink 執行環境）；原生執行檔用 GraalVM Community 25 |
 | 錢包 `core` 與原生程式庫 | submodule `wallet/` 釘選的 commit |
+| 網頁查驗端的瀏覽器驗證程式 | `@aztec-foundation/bb.js` 6.0.0、`@aztec/bb.js` 5.0.0、esbuild 0.25.12（`web/zk/package-lock.json`；bb.js 版本與錢包原生程式庫的 Barretenberg 一致） |
 | CI 建置的原生功能 | 映像：`openac,tlsn,oprf,zkpdf,bb5`；臨時證明器：`zkpdf,bb5`；Linux 相容版去掉 `zkpdf,bb5`（保留 `oprf`） |
 | Linux 相容版的建置工具 | Zig 0.14.1（錢包 `zkpdf-prover/tools/zig.py` 釘選雜湊）、cargo-zigbuild 0.20.1 |
 

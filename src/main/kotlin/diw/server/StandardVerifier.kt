@@ -16,6 +16,7 @@ import diw.wallet.core.verifier.VerifierSession
 import diw.wallet.core.verifier.declaration.DidJwsSigner
 import diw.wallet.core.verifier.declaration.JwsSigner
 import diw.wallet.core.verifier.declaration.x509HashClientId
+import diw.wallet.core.zk.ZkBrowserProof
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -169,6 +170,12 @@ object VerifierPresets {
         VerifierPreset("custom", "自訂", "自訂 DCQL", "直接編輯 DCQL，可同時要求多張證件（credential_sets）", "dcql", sdJwt("urn:eudi:pid:1", listOf("given_name"))),
     )
 
+    /** The zkPassport choice, offered when the server verifies zkPassport answers (verifier_zk). */
+    fun zkPassport(): JsonObject = buildJsonObject {
+        put("id", "zkpassport"); put("group", "電子護照與 Photo ID"); put("title", "zkPassport 零知識護照證明")
+        put("detail", "持有人以 zkPassport App 或本錢包讀取護照晶片，只證明要求的欄位與條件（例如年滿 18 歲、國籍），伺服器以原生程式庫驗證證明"); put("kind", "zkpassport")
+    }
+
     fun json(): JsonArray = buildJsonArray {
         all.forEach { p ->
             addJsonObject {
@@ -252,6 +259,8 @@ class StandardVerifier(
         val links: List<WalletLink>,
     ) {
         @Volatile var result: JsonObject? = null
+        /** The zero-knowledge proofs the answer's checks verified, for the page's browser check. */
+        @Volatile var proofs: List<ZkBrowserProof> = emptyList()
         val expiresAt: Instant get() = created + TwdiwVerifier.LIFETIME
         val deadline: Instant get() = expiresAt + TwdiwVerifier.RESULT_KEPT
     }
@@ -364,6 +373,7 @@ class StandardVerifier(
         val result = resultJson(v, s.ask, protocol)
         synchronized(s) {
             if (s.result != null) return "This request was already answered"
+            s.proofs = v.credentials.flatMap { it.browserProofs }
             s.result = result
         }
         // A response that verified, even with a negative verdict, is taken; only a broken one is refused.
@@ -385,6 +395,7 @@ class StandardVerifier(
         protocol?.let { put("protocol", it) }
         put("risk", ask.risk.name)
         put("testEnvironment", v.testEnvironmentOnly)
+        put("browserProofs", v.credentials.sumOf { it.browserProofs.size })
         putJsonArray("sessionChecks") { v.sessionChecks.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
         putJsonArray("credentials") {
             creds.forEach { (c, level, rule) ->
@@ -401,6 +412,7 @@ class StandardVerifier(
                         c.issuerTrust.anchorName?.let { put("anchor", it) }
                         put("official", c.issuerTrust.official)
                     }
+                    put("browserProofs", c.browserProofs.size)
                     putJsonArray("checks") { c.checks.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
                     putJsonArray("evidence") { c.evidence.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
                     putJsonArray("claims") {

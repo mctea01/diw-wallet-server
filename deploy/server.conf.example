@@ -79,6 +79,8 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_VERIFIER_X509_PEM=
 # PEM file of extra issuer roots (IACA, issuer CA) the standard verifier trusts, e.g. a test PID issuer.
 # DIW_VERIFIER_ANCHORS_FILE=
+# Verify zkPDF proofs and zkPassport answers here with the native library (UltraHonk; installs the small zkPDF verification keys on first start) and let the page check them again in the browser (WebAssembly). Default: false.
+# DIW_VERIFIER_ZK=false
 # Verifications at once. Default: 64.
 # DIW_VERIFIER_MAX_SESSIONS=64
 # Verifications from one client address. Default: 8.

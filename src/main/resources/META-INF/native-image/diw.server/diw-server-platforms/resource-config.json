@@ -6,6 +6,9 @@
       },
       {
         "pattern": "com/sun/jna/[^/]+/(lib)?jnidispatch\\.(so|dll|jnilib|dylib)"
+      },
+      {
+        "pattern": "zk-web/(manifest\\.json|bb[56]/(verifier\\.js|barretenberg\\.wasm\\.gz))"
       }
     ]
   }

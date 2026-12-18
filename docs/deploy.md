@@ -177,7 +177,7 @@ Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是�
 
 ## 7. 小型或較舊的主機（原生證明程式庫）
 
-只有 `zktls`、`oprf`、`zkpassport`、`play-integrity` 與 `bonds_age_verify=true` 會載入原生證明程式庫；只開 `relay`、`verifier`、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
+只有 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify=true` 與 `verifier_zk=true` 會載入原生證明程式庫；只開 `relay`、`verifier`（不設 `verifier_zk`）、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
 
 | 程式庫 | 內容 | 需求 |
 | --- | --- | --- |

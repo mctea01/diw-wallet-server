@@ -11,7 +11,7 @@
 | `relay` | `/zktls/relay/{room}` | `DIW_PUBLIC_URL` | 無 | 不需要 | 不需要 | 可 |
 | `zktls` | `/zktls/*` | `DIW_ZKTLS_TOKEN_SHA256` | 簽章金鑰（`signing.pem` 或 `DIW_SIGNING_KEY_PEM`） | 需要 | `tlsn`（相容版有） | 可，一次一個查驗 |
 | `bonds-age` | `/api/zkp/*` | 無 | 無 | 不需要 | 只有 `DIW_BONDS_AGE_VERIFY=true` 時 | 轉送可，主機驗證不可 |
-| `verifier` | `/verify`、`/api/oidvp/*`、`/api/vp/*` | 無 | 查驗端金鑰與憑證；可選的 `DIW_VERIFIER_ACCESS_TOKEN`、`DIW_VERIFIER_ANCHORS_FILE` | 可選存取碼 | 不需要 | 可 |
+| `verifier` | `/verify`、`/api/oidvp/*`、`/api/vp/*`（`verifier_zk` 時加 `/api/zkpassport/*`、`/verify/zk/*`） | `verifier_zk` 時需要 | 查驗端金鑰與憑證；可選的 `DIW_VERIFIER_ACCESS_TOKEN`、`DIW_VERIFIER_ANCHORS_FILE`、`DIW_VERIFIER_ZK` | 可選存取碼 | 不需要 | 可 |
 | `twfido` | `/twfido/sign` | `DIW_TWFIDO_SERVICE_ID` | `DIW_TWFIDO_AES_KEY` | 需要 | 不需要 | 可 |
 | `federation` | `/.well-known/openid-federation` | 無 | 聯盟金鑰（`federation.pem` 或 `DIW_FEDERATION_KEY_PEM`） | 不需要 | 不需要 | 可 |
 | `oprf` | `/oprf/v1/*` | 無 | `DIW_OPRF_KEY` | 需要 | `oprf`（相容版有） | 可 |
@@ -37,7 +37,7 @@
 - **中繼**（`/zktls/relay/{room}`）：讓不在同一網路的兩個裝置連線。只轉送端對端加密的資料，不儲存任何內容。
 - **zkTLS 查驗主機**（`/zktls/*`，`features` 加 `zktls`）：以 TLSNotary 的 proxy 模式查驗持有人對政府查驗頁的網頁證明，並簽發網頁證明回執。只查驗已安裝簽章版型包中的頁面；建立查驗需要存取權杖，主機只存權杖的 SHA-256。簽章金鑰的根憑證指紋列在 `/info`，錢包加入服務端時讓使用者比對後加入信任。
 - **Bonds 年齡查驗主機**（`/api/zkp/*`，可選，`features` 加 `bonds-age`）：與 Bonds 查驗網站相同的 API。預設只轉送證明包，由查驗方的手機驗證；設 `bonds_age_verify=true` 時改在主機驗證（需較大記憶體，不適合 1 GB 主機）。
-- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方選擇錢包支援的任一種證件（歐盟 PID、行動駕照、Photo ID、護照與文件衍生憑證、W3C VC、數位憑證皮夾卡片、自然人憑證自發卡或自訂 DCQL），持卡人可掃描 QR Code、在同一台裝置直接開啟本錢包或證件的官方 App，或透過瀏覽器的數位憑證 API 出示，頁面顯示判定與揭露的欄位。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗；`verifier_anchors_file` 可加入額外信任的發證者根憑證（PEM，如測試用 PID 發證者）。數位憑證 API 需要 HTTPS 的 `public_url`，回應綁定其 origin。
+- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方選擇錢包支援的任一種證件（歐盟 PID、行動駕照、Photo ID、護照與文件衍生憑證、W3C VC、數位憑證皮夾卡片、自然人憑證自發卡或自訂 DCQL），持卡人可掃描 QR Code、在同一台裝置直接開啟本錢包或證件的官方 App，或透過瀏覽器的數位憑證 API 出示，頁面顯示判定與揭露的欄位。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗；`verifier_anchors_file` 可加入額外信任的發證者根憑證（PEM，如測試用 PID 發證者）。數位憑證 API 需要 HTTPS 的 `public_url`，回應綁定其 origin。設 `verifier_zk=true` 時，伺服器以原生程式庫（需含 UltraHonk 的完整版）驗證文件衍生憑證的 zkPDF 證明，頁面多一個 zkPassport 零知識護照證明的選項，結果中有證明時查驗方可選擇在瀏覽器以 WebAssembly 再驗一次（第一次啟動會下載數 KB 的 zkPDF 驗證金鑰）；不設時網頁查驗端不載入原生程式庫。
 - **行動自然人憑證簽署**（`/twfido/sign`，可選，`features` 加 `twfido`）：以這台服務端的 SP 帳號向內政部要求行動自然人憑證簽署，SP 金鑰只放在服務端，不必放進 App。需要內政部核發的 SP 帳號；建立簽署需要存取權杖，避免被用來對任意身分證號推播。服務端看得到身分證號與要簽的位元組（不含文件），只放在記憶體、不寫入 log；簽章由錢包自行驗證。
 - **信任聯盟**（`/.well-known/openid-federation`，可選，`features` 加 `federation`）：以 OpenID Federation 1.0 發佈這台服務端的 Entity Configuration，在 `diw_wallet_server` 中繼資料中列出簽章根憑證指紋、網頁查驗端 DID、功能與設定摘要。錢包信任該聯盟的 Trust Anchor 時，加入服務端就不必再逐字比對指紋。設定 `federation_subordinates_file` 時，這台服務端也能當上級（Intermediate 或 Trust Anchor），提供 `/federation/fetch` 與 `/federation/list`。
 - **本專案 OPRF**（`/oprf/v1/*`，可選，`features` 加 `oprf`）：錢包以 zkPassport 電路產生「加鹽唯一識別碼」時使用的單一金鑰 OPRF（錢包 `docs/design/zkpassport.md` 5.5）。服務端只看到盲化後的點，看不到護照資料或私密 nullifier；金鑰只放在 secret，公鑰列在 `/oprf/v1/key` 與 `/info`。回答需要存取權杖，每個位址每小時有次數上限。需要含 `oprf` 的原生程式庫（錢包原生建置的 `zkpdf` 會一併開啟），否則 `/healthz` 回 503。

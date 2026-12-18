@@ -29,7 +29,7 @@
 - 不用 Rust 重寫：zkTLS 查驗、描述檔檢查與回執簽發都在錢包的 `core`（`ZkTlsVerification`、`ZkTlsCheck`、`WebProofCredentials`）。重寫一份會讓兩邊的協定逐漸分歧。
 - `core` 的引用方式：錢包 repo 以 git submodule 釘選在指定 commit，用 Gradle composite build 建置。升級時改 submodule 指標，CI 驗證通過才發佈。
 - 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5`）。VPS 不編譯 Rust。
-- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
+- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`、`verifier_zk`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
 - 建置需要 Android SDK：錢包的 `core` 是含 Android 目標的 Kotlin Multiplatform 函式庫，composite build 會一併設定。只在 CI 與開發機需要，執行環境不需要。
 - 容器映像只放建好的發行檔（`./gradlew installDist`），不在映像內編譯。
 
@@ -121,9 +121,27 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | GET | `/api/vp/sessions/{id}/qr.svg?token=&link=` | 指定連結的 QR Code |
 
 - 協定與檢查都在錢包 core（`PresentationVerifier`、`DcApiRequests`、`RequestObjectBuilder`），服務端不另外實作：mdoc 的發證者簽章、裝置簽章與 SessionTranscript；SD-JWT VC 的 KB-JWT、揭露與發證者信任；W3C JWT（jwt_vp 的持有者簽章、`aud`、`nonce`、持有者綁定，憑證的發證者簽章、類型、效期與要求的欄位）；Data Integrity 與 bbs-2023；衍生憑證的證據。結果依頁面選的保證層級（`VerificationPolicy`）與風險等級判定，逐張顯示信任層級、狀態與檢查項目。
-- 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明需原生程式庫，網頁查驗端不提供。
+- 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
 - 查驗端身分：`x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名；來自 `verifier_x509_pem` 或 `verifier_key_dir/x509.pem`，格式同 `keygen` 產生的簽章金鑰），用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
 - `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
+
+零知識證明（`verifier_zk=true`，可選，需要含 UltraHonk 的原生程式庫）：
+
+- zkPDF：文件衍生憑證的 zkPDF 證據由錢包 core 的 `ZkPdfVerifier` 檢查（版型來自與 zkTLS 相同的簽章版型包，只收正式版型；公開輸入對照重建的敘述，再逐段以原生 Barretenberg 驗證）。啟動時把兩種組成的驗證金鑰（每把數 KB，釘選雜湊）裝到 `data_dir/zk-assets`；不需要 134 MB 的 CRS，原生驗證只裝儀式的兩個常數。同一台也開 `zkpassport` 證明器時改用完整 CRS（Barretenberg 一個程序只收第一份 CRS）。
+- zkPassport：頁面多一個「zkPassport 零知識護照證明」選項，查驗方勾選要揭露的欄位與條件（年滿幾歲、國籍、簽發國、人臉比對、測試證件）。服務端以錢包 core 的 `JvmZkPassportVerifier` 經 zkPassport 的轉送伺服器發出請求（開 `relay` 時另在本服務端的中繼開一個房間，本錢包可從那裡回應），以原生檢查器對照電路登錄驗證，簽發國的 CSCA 對照內建與 `verifier_anchors_file` 的護照根憑證。0.22.0 以前的電路用內附的 Barretenberg 5（`diw_bb5`）。出示入口：zkPassport 官方 App（`https://zkpassport.id/r?...`）、Android 指定本錢包（`intent:///r?...;scheme=zkpassport;package=diw.wallet.app`）與 `zkpassport:///r?...`。請求 10 分鐘內有效，結果再保留 5 分鐘；測試證件不判定通過。
+- 瀏覽器重新驗證：結果中有伺服器驗過的證明時，頁面提供「在瀏覽器以 WASM 重新驗證（可選）」。頁面向服務端取得證明、公開輸入與驗證金鑰（不含揭露的欄位），在 Web Worker 以 Barretenberg 官方的 bb.js WebAssembly 重做 UltraHonk 驗證（零知識、Poseidon2 transcript，與原生橋接相同的設定），逐一顯示結果與金鑰的 SHA-256。瀏覽器只重做密碼學檢查；公開輸入是否對應這張證件與請求仍由服務端判斷，頁面並列兩邊結果。zkPDF 只在服務端實際檢查過敘述時才提供（原生不可用時不提供）。
+- 瀏覽器驗證程式在 `web/zk` 建置：`npm ci` 依 `package-lock.json`（完整性雜湊）安裝 `@aztec-foundation/bb.js` 6.0.0（aztec-packages v6.0.0，0219f11d，npm 來源證明指向該標籤）與 `@aztec/bb.js` 5.0.0（v5.0.0，7aa2bd61），esbuild 各打包成一個 worker，並取出單執行緒的 `barretenberg.wasm.gz`（bb.js 內嵌為 data: URL，頁面的 CSP 不允許取用）。`build.mjs` 寫出 `manifest.json` 與每個檔案的 SHA-256，`node --test` 以 bb.js 產生的證明確認有效證明通過、改過公開輸入或證明的不通過，才放進 jar 的 `zk-web/`。Gradle 的 `zkWeb` 工作在 CI（或 `-Pdiw.zkWeb=require`）沒有 Node.js 時失敗，其他時候只警告並不提供瀏覽器驗證。
+- CSP：`/verify` 維持 `script-src 'self'`；worker 的回應另帶 `script-src 'self' 'wasm-unsafe-eval'`，只有 worker 能編譯 WebAssembly。不需要跨來源隔離，用單執行緒版。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/verify/zk/{bb6,bb5}/{verifier.js,barretenberg.wasm.gz}` | 瀏覽器驗證程式（有建置時） |
+| GET | `/api/vp/sessions/{id}/proofs?token=` | 已回覆查驗的證明與驗證金鑰 |
+| POST | `/api/zkpassport/sessions` | 建立 zkPassport 查驗：`disclose`（`fullname`、`nationality`、`birthdate`、`expiry_date`、`document_number`、`gender`）、`minAge`、`nationalityIn`、`issuingCountryIn`、`faceMatch`、`strict`、`devMode`、`purpose`；設定存取碼時需 `Authorization: Bearer`；原生程式庫不能驗證時回 503 |
+| GET | `/api/zkpassport/sessions/{id}?token=` | 狀態（`connecting`、`waiting` 附 `links`、`scanned`、`generating`、`receiving`、`verifying`、`done` 附結果、`rejected`、`failed`、`expired`） |
+| GET | `/api/zkpassport/sessions/{id}/qr.svg?token=&link=` | 請求連結的 QR Code |
+| POST | `/api/zkpassport/sessions/{id}/cancel?token=` | 取消並關閉連線 |
+| GET | `/api/zkpassport/sessions/{id}/proofs?token=` | 已驗證回應的證明與驗證金鑰 |
 
 數位憑證皮夾方言（`kind` 為 `twdiw` 或 `moica`）：
 
