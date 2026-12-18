@@ -394,7 +394,7 @@ fun Application.module(server: Server) {
 }
 
 private const val USAGE = "usage: diw-server [keygen <file> <public_url> [verifier|federation] | hash-token | oprf-keygen | native-check | " +
-    "config | config-template | federation-jwks | federation-enroll <entity_id> | prover [--port <port>] [--address <ip>]]"
+    "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | prover [--port <port>] [--address <ip>]]"
 
 internal fun fail(message: String): Nothing {
     System.err.println("diw-server: $message")
@@ -418,6 +418,8 @@ private fun loadConfig(): ServerConfig = try {
  * - `config` prints the effective settings, where each came from (secrets hidden) and the settings digest that
  *   /info also reports, to compare deployments;
  * - `config-template` prints the settings file every deployment uses (deploy/server.conf.example);
+ * - `config-upgrade` rewrites a settings file from an earlier version in this version's layout, keeping its values
+ *   and comments ([ConfigUpgrade.command]);
  * - `federation-jwks` prints this server's federation keys, for the superior that enrols it;
  * - `federation-enroll <entity_id>` fetches and checks a subordinate's Entity Configuration and prints the entry to
  *   add to federation_subordinates_file after comparing the key thumbprints with its operator;
@@ -499,6 +501,7 @@ private fun command(args: Array<String>): Boolean {
             println("# settings digest ${config.settingsDigest()}")
         }
         "config-template" -> print(ConfigKeys.template())
+        "config-upgrade" -> ConfigUpgrade.command(args.drop(1))
         "prover" -> runProver(args.drop(1))
         "federation-jwks" -> {
             val config = loadConfig()
@@ -532,6 +535,8 @@ fun main(args: Array<String>) {
     System.setOut(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true, Charsets.UTF_8))
     System.setErr(java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.err), true, Charsets.UTF_8))
     if (command(args)) return
+    // Before reading the settings: a file from an earlier version is rewritten with the new settings listed.
+    ConfigUpgrade.atStart(System.getenv())?.let { if (it.warning) log.warn(it.message) else log.info(it.message) }
     val config = loadConfig()
     if (!config.dataDir.isDirectory && !config.dataDir.mkdirs()) {
         System.err.println("diw-server: cannot create data directory ${config.dataDir}")

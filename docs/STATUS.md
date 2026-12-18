@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-17（「最後更新」改為只寫一句；錢包子模組更新到 main db736d6，含錢包 #229 的衍生憑證表格、zkPDF 可選內容與護照相片，服務端程式不需修改）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-18（加入舊版設定檔升級：`diw-server config-upgrade` 與啟動時自動改寫，保留原本的值與註解並列出新設定）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -33,6 +33,7 @@
 | OpenID4VP 轉送信箱 `/oid4vp/v1/*` | `oid4vp` | 可用 | `Oid4vpMailboxTest`（以錢包 core 的用戶端對路由） | 手機查驗方的線上查驗；只轉存加密回應。不含在 `relay` 裡，P5 以前設定的服務端要在 `features` 加上 `oid4vp`（需要 `oid4vp_token_sha256` 或 `zktls_token_sha256`），否則錢包的「經服務端轉送」會被拒（錢包現在會先讀 `/info` 並說明） |
 | 臨時證明器 `diw-server prover` | 指令 | 可用 | `ZkPassportPairingTest` | 內網限定、一次性 QR 配對 |
 | 健康檢查與版本資訊 `/healthz`、`/info` | 固定 | 可用 | `ServerTest`、`ConfigTest` | |
+| 舊版設定檔升級 `diw-server config-upgrade` | 指令；啟動時自動（`config_upgrade`） | 可用；沒有在實際主機上升級過 | `ConfigUpgradeTest` | 保留值與使用者註解、列出新設定、留 `.bak`；systemd 靠服務檔的 `ExecStartPre`（舊服務檔要重新複製），compose 與雲端平台要手動執行，見 [deploy.md](deploy.md) 第 2 節 |
 | 原生程式庫按需載入與 Linux 相容版 | `native_library` | 可用；在 Debian 10、11、12 與 Ubuntu 22.04 容器實測改用相容版並載入 TLSNotary，zkTLS 端對端測試以相容版通過；沒有在不支援 x86-64-v2 的實體 CPU 上驗證 | `ServerTest`、`ZkTlsHostTest` | 相容版沒有 zkPDF 與 zkPassport；完整版需要 glibc 2.38 與 libstdc++ 13 |
 | GraalVM 原生執行檔與 `-native` 映像 | | 實驗；v0.4.1 的 x86_64 版在 ubuntu-26.04 上建置，被標記需要 x86-64-v3，較舊的 CPU 啟動時出現「CPU ISA level is lower than required」（使用者 VPS 實際遇到）。`nativeCompile` 之後的 `checkNativeIsa` 現在擋下這種執行檔。建置參數含 `--enable-native-access=ALL-UNNAMED`，JNA 呼叫 `System.load` 時不再出現 GraalVM 25 的受限方法警告；`-H:+AddAllCharsets` 收入所有字元集，Windows 版啟動時不再出現 JNA 的 Cp1252 字元集警告（待 Windows 實機確認）。JNA 原本把 libjnidispatch.so 解到 /tmp，/tmp 為 noexec 時載入失敗（「Could not initialize class com.sun.jna.NativeLibrary」，JVM 版也一樣），現在未設 `jna.tmpdir` 時改用 data_dir/native。0.5.19 以前的原生版缺 zkTLS 回執回呼的反射設定（tracing agent 只錄到測試走到的回呼），持有者要求保存查詢結果時查驗失敗；2026-12-11 起 UniFFI 綁定的設定由錢包 core 從綁定產生並隨 jar 提供 | zkTLS 端對端測試（含網頁證明回執）可改對原生執行檔執行，`NativeMetadataTest` 檢查綁定設定；`checkNativeIsa` 以 v0.4.1 執行檔驗證會失敗 | JVM 版仍是預設；workflow 的 x86_64 Linux 原生工作已改用 ubuntu-24.04，CI 建出的原生執行檔可通過檢查 |
 | zkPDF 證明器（S4） | | 未做 | | 錢包的「送到自架主機產生」目前用錢包 repo 的 `tools/zk-prover-server` |
@@ -49,7 +50,7 @@
 | 穩定版發佈 | `tools/stable-release.sh`、`tools/release-notes.py`、`.github/workflows/stable-release.yml` | 腳本與 workflow 都在 main，尚未實際發佈；換版本線需要 secret `RELEASE_TOKEN` |
 | Windows 程式碼簽章 | `tools/windows-sign.ps1` | 在本機以 YubiKey 簽署 Release 的 Windows 原生證明器（資料夾內含子資料夾的所有 .exe、.dll，簽完確認沒有遺漏）與 jar 內的 Windows 原生程式庫並傳回；尚未在 Windows 實際執行過 |
 
-所有方式讀同一份 `server.conf`（`deploy/server.conf.example` 由程式產生，測試會比對）。CI 在每次推送與 PR 執行測試，`v*` 標籤時才發佈映像與 Release；Release 內文最上方列出各部署方式該用的檔案，下面是變更。
+所有方式讀同一份 `server.conf`（`deploy/server.conf.example` 由程式產生，測試會比對）；升級服務端後以 `diw-server config-upgrade` 把舊檔改成新版範本，不必重新設定。CI 在每次推送與 PR 執行測試，`v*` 標籤時才發佈映像與 Release；Release 內文最上方列出各部署方式該用的檔案，下面是變更。
 
 ## 4. 未完成與待驗收
 
@@ -73,6 +74,7 @@
 - 自己的 zkPassport 證明器與臨時證明器搭配實體護照與手機，含 FaceMatch 的真實金鑰證明憑證鏈。
 - 兩台手機透過 OpenID4VP 轉送信箱完成線上查驗。
 - 臨時證明器在真正的 Windows、macOS 與 Linux ARM64 上執行。
+- 在實際主機上升級舊設定檔：systemd 服務檔的 `ExecStartPre`（`-+` 前綴與 `env -u`）、compose 的 `config-upgrade` 指令與原生執行檔版。
 - 相容版程式庫在使用者 1 GB VPS（以 `diw-server native-check` 確認）與不支援 x86-64-v2 的 CPU 上執行。
 
 ## 5. 外部條件

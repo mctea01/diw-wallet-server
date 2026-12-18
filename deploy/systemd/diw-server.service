@@ -17,6 +17,11 @@ Environment=DIW_PLATFORM=host
 Environment="JAVA_OPTS=-Xmx256m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m"
 # Class data sharing archive made on the first start and remade after an upgrade; about halves start time.
 Environment="JDK_JAVA_OPTIONS=-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=/var/lib/diw-server/diw-server.jsa"
+# Before each start, rewrite a server.conf from an earlier version in this version's layout: values and comments stay,
+# new settings appear commented out, the old file stays beside it as server.conf.<time>.bak (DIW_CONFIG_UPGRADE=off in
+# the file turns it off). "+" gives it the rights to write /etc/diw-server, which the service itself lacks; "-" lets
+# the service report bad settings itself. JDK_JAVA_OPTIONS is cleared so it leaves the class data archive alone.
+ExecStartPre=-+/usr/bin/env -u JDK_JAVA_OPTIONS /opt/diw-server/bin/diw-server config-upgrade --auto /etc/diw-server/server.conf
 ExecStart=/opt/diw-server/bin/diw-server
 Restart=on-failure
 RestartSec=5
