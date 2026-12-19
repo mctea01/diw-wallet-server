@@ -2,6 +2,7 @@ package diw.server
 
 import diw.wallet.core.did.DidResolver
 import diw.wallet.core.document.DocumentTrustSource
+import diw.wallet.core.document.derived.ZkPdfContext
 import diw.wallet.core.env.EnvironmentPolicy
 import diw.wallet.core.env.TrustEnvironment
 import diw.wallet.core.trust.DidTrust
@@ -55,8 +56,14 @@ object VerifierTrust {
         WalletTransactionTypes.all.forEach { addTransactionType(it) }
     }
 
-    fun presentationVerifier(http: HttpClient, didTrust: DidTrust, anchorsFile: File?, checkStatus: Boolean): PresentationVerifier {
-        val trust = registry(anchorsFile)
+    /** [zkPdf] checks the zkPDF evidence of document-derived credentials (verifier_zk); null leaves it unchecked. */
+    fun presentationVerifier(
+        http: HttpClient,
+        didTrust: DidTrust,
+        trust: TrustRegistry,
+        checkStatus: Boolean,
+        zkPdf: ZkPdfContext? = null,
+    ): PresentationVerifier {
         // Chip files of a Photo ID and document-derived evidence are judged by the same registry, without fetching.
         val documentTrust = object : DocumentTrustSource {
             override suspend fun decide(role: TrustRole, chain: List<X509Cert>, at: Instant) = trust.decide(role, chain, at)
@@ -66,6 +73,7 @@ object VerifierTrust {
             trust, documentTypes(), if (checkStatus) CachingRevocationChecker(EphemeralStorage(), http) else null,
             didResolver = DidResolver(http),
             documentTrust = documentTrust,
+            zkPdf = zkPdf,
             didTrust = didTrust,
         )
     }

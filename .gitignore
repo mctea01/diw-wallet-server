@@ -27,6 +27,7 @@ local.properties
 
 # Cloudflare deployment
 node_modules/
+web/zk/dist/
 .wrangler/
 .dev.vars
 

@@ -22,7 +22,7 @@
 | 中繼（預設） | 讓不在同一網路的兩支手機連線，只轉送端對端加密的資料 |
 | `zktls` | zkTLS 查驗主機：以 TLSNotary 查驗持有人對政府查驗頁的網頁證明並簽發回執 |
 | `bonds-age` | 與 Bonds 查驗網站相同的年齡查驗 API |
-| `verifier` | 網頁查驗端：查驗錢包支援的全部證件，可掃描 QR Code、直接開啟本錢包或官方 App，或以瀏覽器數位憑證 API 出示 |
+| `verifier` | 網頁查驗端：查驗錢包支援的全部證件，可掃描 QR Code、直接開啟本錢包或官方 App，或以瀏覽器數位憑證 API 出示；`verifier_zk` 另驗 zkPDF 與 zkPassport 零知識證明，並可在瀏覽器以 WebAssembly 再驗一次 |
 | `twfido` | 以這台服務端的 SP 帳號做行動自然人憑證簽署 |
 | `federation` | OpenID Federation：讓錢包以 Trust Anchor 自動確認這台服務端 |
 | `oprf` | zkPassport 加鹽唯一識別碼的本專案 OPRF |
@@ -50,7 +50,7 @@ docker compose up -d
 
 ## 開發
 
-錢包 repo 以 git submodule 釘選在 `wallet/`，服務端透過 composite build 使用其中的 `core`。建置需要 JDK 21 與 Android SDK；只開中繼時不需要原生程式庫；zkTLS 查驗主機需要含 `tlsn` 的原生程式庫（`DIW_ZK_NATIVE=require DIW_ZK_FEATURES=tlsn`，需要 Rust 工具鏈），否則 `/healthz` 回 503。
+錢包 repo 以 git submodule 釘選在 `wallet/`，服務端透過 composite build 使用其中的 `core`。建置需要 JDK 21 與 Android SDK；只開中繼時不需要原生程式庫；網頁查驗端的瀏覽器零知識驗證程式由 `web/zk` 以 Node.js 建置（沒有 Node.js 時略過）；zkTLS 查驗主機需要含 `tlsn` 的原生程式庫（`DIW_ZK_NATIVE=require DIW_ZK_FEATURES=tlsn`，需要 Rust 工具鏈），否則 `/healthz` 回 503。
 
 ```sh
 git submodule update --init

@@ -89,6 +89,11 @@ data class ServerConfig(
     val verifierX509Pem: String? = null,
     /** Extra issuer roots (PEM) the standard verifier trusts. */
     val verifierAnchorsFile: File? = null,
+    /**
+     * Verifies zero-knowledge proofs on the web verifier with the native library (zkPDF evidence, zkPassport answers)
+     * and offers the page's browser check of them; off keeps the verifier free of the native library.
+     */
+    val verifierZk: Boolean = false,
     /** The SP account for mobile citizen certificate signing (twfido): its service, its AES key and which service hosts. */
     val twFidoEnvironment: MobileMoicaEnvironment = MobileMoicaEnvironment.PRODUCTION,
     val twFidoServiceId: String? = null,
@@ -174,6 +179,7 @@ data class ServerConfig(
             "verifier_key_pem" to secret(verifierKeyPem),
             "verifier_x509_pem" to secret(verifierX509Pem),
             "verifier_anchors_file" to verifierAnchorsFile?.path,
+            "verifier_zk" to verifierZk.toString(),
             "verifier_max_sessions" to verifier.maxSessions.toString(),
             "verifier_per_address" to verifier.perAddress.toString(),
             "bonds_age_max_sessions" to bondsAge.maxSessions.toString(),
@@ -470,6 +476,7 @@ data class ServerConfig(
                 verifierKeyPem = str("verifier_key_pem")?.replace("\\n", "\n"),
                 verifierX509Pem = str("verifier_x509_pem")?.replace("\\n", "\n"),
                 verifierAnchorsFile = str("verifier_anchors_file")?.let { File(it) },
+                verifierZk = bool("verifier_zk", false),
                 twFidoEnvironment = twFidoEnvironment,
                 twFidoServiceId = twFidoServiceId,
                 twFidoAesKey = twFidoAesKey,

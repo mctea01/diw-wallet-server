@@ -7,6 +7,7 @@ import diw.wallet.core.profile.bonds.BondsAgeVerdict
 import diw.wallet.core.profile.bonds.BondsAgeVerifier
 import diw.wallet.core.zk.OpenAcAgeCheck
 import diw.wallet.core.zk.OpenAcAgeVerifier
+import diw.wallet.core.zk.OpenAcProfile
 import diw.wallet.core.zk.ZkResult
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -56,10 +57,11 @@ class BondsAgeTest {
         ageVerifier = engine,
     )
 
-    private suspend fun HttpClient.session(source: String, mode: String): Pair<HttpStatusCode, JsonObject?> {
+    private suspend fun HttpClient.session(source: String, mode: String, z: String? = null): Pair<HttpStatusCode, JsonObject?> {
         val r = post("/api/zkp/sessions") {
             contentType(ContentType.Application.Json)
-            setBody("""{"credentialSource":"$source","minimumAge":20,"purpose":"test","mode":"$mode"}""")
+            val zField = z?.let { ",\"z\":$it" }.orEmpty()
+            setBody("""{"credentialSource":"$source","minimumAge":20,"purpose":"test","mode":"$mode"$zField}""")
         }
         return r.status to (if (r.status == HttpStatusCode.OK) Json.parseToJsonElement(r.bodyAsText()).jsonObject else null)
     }
@@ -70,8 +72,10 @@ class BondsAgeTest {
 
     private suspend fun issuerDid() = DidKeys.didKeyJwkJcs(Crypto.createEcPrivateKey(EcCurve.P256).publicKey)
 
-    private fun pkg(request: BondsAgeRequest, issuer: String, prepare: ByteArray = byteArrayOf(1, 2, 3)) =
-        BondsAgePackage(request, "birthdate", BondsAgeRequest.FORMAT_ROC, issuer, prepare, byteArrayOf(4, 5), 1200, 300, Clock.System.now())
+    private fun pkg(request: BondsAgeRequest, issuer: String, prepare: ByteArray = byteArrayOf(1, 2, 3),
+                    profile: OpenAcProfile = OpenAcProfile.BONDS_V1) =
+        BondsAgePackage(request, "birthdate", BondsAgeRequest.FORMAT_ROC, issuer, prepare, byteArrayOf(4, 5), 1200, 300,
+            Clock.System.now(), profile)
 
     /** Posts to the response URL's path on the test host (the URL names the public address). */
     private suspend fun HttpClient.answer(request: BondsAgeRequest, body: String): HttpResponse =
@@ -133,6 +137,54 @@ class BondsAgeTest {
         val unlisted = BondsAgeVerdict.parse(client.answer(gov, pkg(gov, issuerDid()).encode()).bodyAsText())!!
         assertFalse(unlisted.accepted)
         assertEquals(BondsAgeVerifier.UNTRUSTED_ISSUER, unlisted.reason)
+    }
+
+    @Test
+    fun relayRequestsAskForTheRelayingWalletsNewestProof() = testApplication {
+        application { module(server(null)) }
+        val config = Json.parseToJsonElement(client.get("/api/zkp/config").bodyAsText()).jsonObject
+        assertEquals("[1,2]", config["packageVersions"].toString())
+        assertNull(config["serverMaxPackageVersion"], "a relaying server checks nothing itself")
+        assertEquals(OpenAcProfile.DEFAULT.packageVersion, request(client.session("selfIssued", "relay").second!!).maxPackageVersion)
+        assertEquals(2, request(client.session("selfIssued", "relay", "2").second!!).maxPackageVersion)
+        val bonds = client.session("selfIssued", "relay", "1").second!!
+        assertEquals(1, request(bonds).maxPackageVersion)
+        assertFalse("\"z\"" in bonds.text("request"), "a version 1 request is Bonds' own, without z")
+        for (bad in listOf("0", "3", "\"2\"", "1.5", "null")) {
+            assertEquals(HttpStatusCode.BadRequest, client.session("selfIssued", "relay", bad).first, "z=$bad")
+        }
+    }
+
+    @Test
+    fun serverRequestsFollowTheInstalledKeys() = testApplication {
+        val bondsOnly = object : OpenAcAgeVerifier by fake {
+            override val maxPackageVersion: Int get() = 1
+        }
+        application { module(server(bondsOnly)) }
+        val config = Json.parseToJsonElement(client.get("/api/zkp/config").bodyAsText()).jsonObject
+        assertEquals("1", config["serverMaxPackageVersion"].toString())
+        // The wallet's own z does not matter in server mode: this server cannot check a newer proof.
+        assertEquals(1, request(client.session("selfIssued", "server", "2").second!!).maxPackageVersion)
+    }
+
+    @Test
+    fun aBondsProofIsAcceptedAndNoted() = testApplication {
+        application { module(server(fake)) }
+        suspend fun answered(profile: OpenAcProfile): JsonObject {
+            val s = client.session("selfIssued", "server").second!!
+            val request = request(s)
+            assertEquals(2, request.maxPackageVersion)
+            val verdict = BondsAgeVerdict.parse(client.answer(request, pkg(request, issuerDid(), profile = profile).encode()).bodyAsText())!!
+            assertTrue(verdict.accepted)
+            assertEquals(profile, seen.last().profile, "the package version picks the verifying keys")
+            return Json.parseToJsonElement(client.get("/api/zkp/sessions/${s.text("sessionId")}?token=${s.text("token")}").bodyAsText()).jsonObject
+        }
+        val v2 = answered(OpenAcProfile.V2)
+        assertEquals("2", v2["packageVersion"].toString())
+        assertNull(v2["notice"])
+        val v1 = answered(OpenAcProfile.BONDS_V1)
+        assertEquals("1", v1["packageVersion"].toString())
+        assertEquals(BondsAge.LEGACY_NOTICE, v1.text("notice"))
     }
 
     @Test

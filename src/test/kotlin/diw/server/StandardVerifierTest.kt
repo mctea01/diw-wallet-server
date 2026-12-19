@@ -194,6 +194,9 @@ class StandardVerifierTest {
         assertEquals("done", done.str("state"))
         val result = done.obj("result")!!
         assertTrue(result["accepted"]!!.jsonPrimitive.content.toBoolean(), result.toString())
+        assertEquals(0, result["browserProofs"]!!.jsonPrimitive.content.toInt(), "no zero-knowledge proof to check again")
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/vp/sessions/${s1.str("sessionId")}/proofs?token=${s1.str("token")}").status,
+            "without verifier_zk there is no browser check")
         val cred = result["credentials"]!!.jsonArray.single().jsonObject
         assertEquals("TRUSTED_ISSUER", cred.str("assurance"))
         assertTrue(cred["claims"]!!.jsonArray.any { it.jsonObject.str("value") == "王小明" }, cred.toString())

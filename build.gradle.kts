@@ -116,6 +116,41 @@ val runtimeImage by tasks.registering(Exec::class) {
     )
 }
 
+// The /verify page's optional WebAssembly verifiers (web/zk, DESIGN 3.6): Barretenberg's own bb.js builds of the
+// releases the wallet proves with, bundled for a browser worker. npm installs exactly package-lock.json (integrity
+// pinned) and the bundles are tested before they land in the resources under zk-web/. Without npm the page offers
+// no browser check; CI (or -Pdiw.zkWeb=require) fails instead.
+val zkWebOutput = layout.buildDirectory.dir("generated/zk-web")
+val zkWeb by tasks.registering {
+    description = "Builds the browser zero-knowledge verifiers of the /verify page from web/zk."
+    val source = layout.projectDirectory.dir("web/zk")
+    val required = providers.gradleProperty("diw.zkWeb").orNull == "require" || providers.environmentVariable("CI").orNull == "true"
+    inputs.files(source.files("package.json", "package-lock.json", "build.mjs", "worker.mjs", "test/verifier.test.mjs", "test/fixture.json"))
+    inputs.property("required", required)
+    outputs.dir(zkWebOutput)
+    doLast {
+        val out = zkWebOutput.get().asFile.apply { deleteRecursively(); mkdirs() }
+        val dir = source.asFile
+        val npm = if (System.getProperty("os.name").lowercase().startsWith("windows")) "npm.cmd" else "npm"
+        fun run(vararg command: String, env: Map<String, String> = emptyMap()): Boolean = try {
+            val process = ProcessBuilder(*command).directory(dir).inheritIO().apply { environment().putAll(env) }.start()
+            process.waitFor() == 0
+        } catch (e: java.io.IOException) {
+            false
+        }
+        val target = File(out, "zk-web").path
+        val ok = run(npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund") &&
+            run("node", "build.mjs", target) &&
+            run("node", "--test", "test/verifier.test.mjs", env = mapOf("OUT_DIR" to target))
+        if (!ok) {
+            File(out, "zk-web").deleteRecursively()
+            if (required) throw GradleException("web/zk: npm ci, the bundle build or its test failed")
+            logger.warn("web/zk: npm or node is missing or failed; the /verify page will not offer browser verification")
+        }
+    }
+}
+sourceSets.main { resources.srcDir(files(zkWebOutput).builtBy(zkWeb)) }
+
 distributions {
     main {
         contents {

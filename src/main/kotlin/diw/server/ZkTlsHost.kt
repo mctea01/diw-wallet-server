@@ -1,5 +1,6 @@
 package diw.server
 
+import diw.wallet.core.document.zkpdf.ZkPdfProfiles
 import diw.wallet.core.util.DiwJson
 import diw.wallet.core.util.ProtocolException
 import diw.wallet.core.util.str
@@ -82,6 +83,8 @@ class ZkTemplates(
         val pack = ZkTemplatePack.verify(jws, keys, ZkTlsProfiles.packVersion ?: 0)
         val newer = pack.version > (ZkTlsProfiles.packVersion ?: 0)
         ZkTlsProfiles.install(pack)
+        // The same pack carries the zkPDF templates the web verifier checks document-derived evidence against.
+        ZkPdfProfiles.install(pack)
         if (newer) {
             cached.writeText(jws.trim())
             log.info("Template pack {} from {}: {} pages", pack.version, source, pack.zktls.size)

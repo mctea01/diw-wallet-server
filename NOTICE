@@ -28,6 +28,14 @@ update this file in the same change.
 - ZXing core (com.google.zxing:core, pairing and sharing QR Codes) - Apache
   License 2.0
 - SLF4J API and SLF4J Simple - MIT License
+- Browser verifiers of the /verify page (resources under zk-web/, built from
+  web/zk by npm and esbuild, sent to the browser when verifier_zk is set):
+  Barretenberg bb.js with its WebAssembly, @aztec-foundation/bb.js 6.0.0
+  (aztec-packages v6.0.0, 0219f11d8133970df3974fe5ae65e006bf8c193a) and
+  @aztec/bb.js 5.0.0 (aztec-packages v5.0.0,
+  7aa2bd616d632801fe65d97ee8a4434f26886b40) - MIT License; bundled with
+  their dependencies comlink - Apache License 2.0, idb-keyval - Apache
+  License 2.0, msgpackr - MIT License, pako - MIT License and Zlib License
 
 ========================================================================
 2. Runtimes and base images
@@ -61,10 +69,14 @@ update this file in the same change.
 
 - zkTLS template packs are downloaded from the wallet project's releases and
   verified against the public keys pinned in the wallet's core.
-- With bonds_age_verify the server downloads the openac-age-v1 assets (Bonds
-  R1CS and keys, compiled from zkID circuits and circomlib templates). They
+- With bonds_age_verify the server downloads the verifying keys of the
+  openac-age-v2 (zkID 6.0.0) and openac-age-v1 (Bonds-compatible zkID 5.0.0)
+  assets, compiled from zkID circuits and circomlib templates. They
   are distributed separately under GPL-3.0 and are not linked into the
   server; see wallet/NOTICE for the corresponding source.
+- With verifier_zk the server downloads the zkPDF verification keys from the
+  wallet project's releases (pinned hashes) and the zkPassport registry data
+  and circuit verification keys the zkPassport project publishes.
 - The zkPassport prover downloads the BN254 CRS (the public Aztec Ignition
   ceremony transcript prefix) and the registry data and circuit artifacts
   the zkPassport project publishes.
@@ -75,6 +87,8 @@ update this file in the same change.
 
 - Ktor test host and WebSocket client, Bouncy Castle bcpkix (tests) - Apache
   License 2.0 and MIT-style Bouncy Castle License
+- Node.js packages that build and test web/zk: esbuild 0.25.12 - MIT
+  License; the Node.js runtime itself is not shipped
 - GraalVM Native Build Tools Gradle plugin (org.graalvm.buildtools.native) -
   Universal Permissive License 1.0
 - Rust toolchain, Android SDK and the native build tools the wallet's

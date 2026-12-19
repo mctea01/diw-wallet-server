@@ -57,6 +57,25 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <label for="w3cClaims">要揭露的欄位（選填）</label>
     <input type="text" id="w3cClaims" placeholder="credentialSubject 下的欄位，以逗號分隔">
   </div>
+  <div id="zkpBox" hidden>
+    <label>要揭露的欄位（證件類型與簽發國一律揭露）</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="fullname">姓名</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="nationality">國籍</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="birthdate">出生日期</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="expiry_date">效期</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="document_number">證件號碼</label>
+    <label class="inline"><input type="checkbox" name="zkpField" value="gender">性別</label>
+    <label for="zkpAge">年滿幾歲（選填，只證明條件、不揭露出生日期）</label>
+    <input type="text" id="zkpAge" inputmode="numeric" maxlength="3" placeholder="例如 18">
+    <label for="zkpNationality">國籍屬於（選填）</label>
+    <input type="text" id="zkpNationality" placeholder="ISO 3166-1 三碼，以逗號分隔，例如 TWN, JPN">
+    <label for="zkpIssuing">簽發國屬於（選填）</label>
+    <input type="text" id="zkpIssuing" placeholder="例如 TWN">
+    <label class="inline"><input type="checkbox" id="zkpFace">人臉比對（zkPassport FaceMatch，與護照相片比對）</label>
+    <label class="inline"><input type="checkbox" id="zkpStrict">嚴格活體檢查</label>
+    <label class="inline"><input type="checkbox" id="zkpDev">接受 zkPassport 測試證件（開發模式，使用 Sepolia 登錄）</label>
+    <p class="hint">證明在持有人的手機上產生，伺服器以原生程式庫驗證證明並對照 zkPassport 電路登錄與本伺服器的護照根憑證。</p>
+  </div>
   <details id="dcqlBox" hidden>
     <summary>進階：檢視或編輯 DCQL</summary>
     <textarea id="dcql" spellcheck="false" aria-label="DCQL"></textarea>
@@ -93,6 +112,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
   <img class="qr" id="qr" alt="出示用的 QR Code">
   <h3>在這台裝置開啟</h3>
   <div class="links" id="links"></div>
+  <p class="center" id="progress" hidden></p>
   <p class="center hint" id="countdown"></p>
   <p class="center"><button class="secondary" id="cancel">取消</button></p>
 </section>
@@ -104,6 +124,14 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
 <section id="done" hidden>
   <div class="verdict" id="verdict"></div>
   <div id="detail"></div>
+  <div id="zkBox" class="cred" hidden>
+    <h3>在瀏覽器以 WASM 重新驗證（可選）</h3>
+    <p class="hint">以 Barretenberg 官方的 WebAssembly 版本，在這台電腦重新檢查伺服器驗過的零知識證明，不必只相信伺服器。瀏覽器只重做密碼學檢查；證明的公開輸入是否對應這張證件與請求，由伺服器判斷（上方結果）。會下載約 4 MB 的程式與證明，不含揭露的欄位。</p>
+    <button id="zkRun" class="secondary">開始驗證</button>
+    <p id="zkSummary"></p>
+    <table id="zkTable"></table>
+    <p class="hint" id="zkReleases"></p>
+  </div>
   <button id="again">再查驗一次</button>
 </section>
 <p class="hint"><a href="/verify/privacy">隱私說明</a>${standard?.let { "　查驗端憑證根 SHA-256：<code>${it.x509.rootSha256}</code>" } ?: ""}</p>
@@ -112,7 +140,11 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     const val SCRIPT = """(function(){
 'use strict';
 var $ = function(id){return document.getElementById(id);};
-var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null;
+var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null, attempts = 0;
+var zkWeb = false, zkReleases = [], last = null, zkWorkers = [];
+var ZK_DIRS = {'bb-6.0.0':'bb6','bb-5.0.0':'bb5'};
+var ZKP_STATES = {connecting:'正在連線 zkPassport 的轉送伺服器…',waiting:'',scanned:'持有人已掃描，等待讀取護照晶片…',generating:'持有人的手機正在產生證明…',receiving:'正在接收證明',verifying:'伺服器正在驗證證明…'};
+var ZKP_FAIL = {rejected:'持有人拒絕了這次請求',expired:'請求已過期，請重新建立',cancelled:'已取消',connection:'無法連線 zkPassport 的轉送伺服器',unsupported_document:'持有人的證件不受支援',proof_failed:'持有人的手機無法產生證明',holder_error:'持有人的 App 回報錯誤',native_unavailable:'伺服器無法驗證證明（原生程式庫或電路未就緒）'};
 var CHECKS = {'signature and holder binding':'簽章與持有者綁定','issuer trust':'發行端信任','validFrom':'生效時間','validUntil':'到期時間','status':'撤銷狀態','KB-JWT aud':'金鑰綁定對象','KB-JWT iat':'金鑰綁定時間','key binding':'金鑰綁定','type':'類型','vct':'類型（vct）','requested claims':'要求的欄位','pseudonym':'假名','state':'state 參數','vp_token ids':'回應的證件代號','requested credentials':'要求的證件'};
 var STATUS = {PASS:'通過',FAIL:'未通過',WARN:'注意',UNKNOWN:'未知'};
 var LEVELS = {TRUSTED_ISSUER:'信任清單發行端',DOCUMENT_DERIVED:'機關文件衍生（zkPDF）',HOLDER_DERIVED:'持有人衍生',OTHER_ISSUER:'其他發行端',SANDBOX:'測試環境'};
@@ -132,16 +164,18 @@ function choose(){
   current = presets.filter(function(p){return p.id === $('preset').value;})[0];
   if (!current) return;
   $('presetDetail').textContent = current.detail;
-  var dcql = current.kind === 'dcql';
+  var dcql = current.kind === 'dcql', zkp = current.kind === 'zkpassport';
   $('twdiwFields').hidden = current.kind !== 'twdiw';
-  $('fieldsBox').hidden = dcql;
+  $('fieldsBox').hidden = dcql || zkp;
+  $('zkpBox').hidden = !zkp;
   $('typeBox').hidden = !current.typeInput;
   $('dcqlBox').hidden = !dcql;
   $('policyBox').hidden = !dcql;
   $('dcqlBox').open = current.id === 'custom';
   if (dcql) $('dcql').value = JSON.stringify(current.dcql, null, 2);
   $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput;
-  $('dcapiHint').textContent = !dcql ? '數位憑證皮夾的官方方言不支援瀏覽器數位憑證 API。' :
+  $('dcapiHint').textContent = zkp ? 'zkPassport 由持有人的 App 經 zkPassport 的轉送伺服器回應，不經瀏覽器數位憑證 API。' :
+    !dcql ? '數位憑證皮夾的官方方言不支援瀏覽器數位憑證 API。' :
     current.typeInput ? 'W3C 憑證不會出現在系統的數位憑證選擇器，請用 QR Code 或連結。' :
     !hasDcApi ? '這個瀏覽器不支援數位憑證 API（需 Chrome 或 Edge 141 以上、Safari 26 以上）。' : '只要求 mdoc 證件時，也會以 ISO 18013-7 附錄 C 請求。';
 }
@@ -166,18 +200,39 @@ function standardBody(mode){
 function fail(e){ var err = $('askError'); err.textContent = '無法建立查驗：' + e.message; err.hidden = false; show('ask'); }
 $('start').addEventListener('click',function(){
   $('askError').hidden = true;
-  var req;
+  // Each attempt keeps its own API namespace; an answer to an attempt that a newer one or a cancellation replaced is
+  // ignored, so it can neither take over the page nor be polled under another API.
+  var mine = ++attempts, ns, req;
   try {
-    if (current.kind === 'dcql') { api = '/api/vp'; req = post('/api/vp/sessions', standardBody('link')); }
+    if (current.kind === 'dcql') { ns = '/api/vp'; req = post(ns + '/sessions', standardBody('link')); }
+    else if (current.kind === 'zkpassport') { ns = '/api/zkpassport'; req = post(ns + '/sessions', zkpBody()); }
     else {
-      api = '/api/oidvp';
+      ns = '/api/oidvp';
       var body = {kind: current.kind, fields: list($('fields').value), purpose: $('purpose').value};
       if (current.kind === 'twdiw') { body.cardType = $('cardType').value.trim(); body.cardName = $('cardName').value.trim(); }
-      req = post('/api/oidvp/sessions', body);
+      req = post(ns + '/sessions', body);
     }
   } catch (e) { return fail(e); }
-  req.then(function(j){ session = j; waitLinks(); poll(); }).catch(fail);
+  req.then(function(j){
+    if (mine !== attempts) {
+      if (ns === '/api/zkpassport') fetch(ns + '/sessions/' + j.sessionId + '/cancel?token=' + encodeURIComponent(j.token), {method:'POST'}).catch(function(){});
+      return;
+    }
+    api = ns; session = j;
+    if (j.links) waitLinks(); else { $('qrTabs').textContent = ''; $('links').textContent = ''; $('qr').hidden = true; progress(ZKP_STATES.connecting); show('wait'); }
+    poll();
+  }).catch(function(e){ if (mine === attempts) fail(e); });
 });
+function zkpBody(){
+  var age = $('zkpAge').value.trim();
+  if (age && !/^[0-9]{1,3}$/.test(age)) throw new Error('年齡請填數字');
+  var fields = Array.prototype.slice.call(document.querySelectorAll('input[name=zkpField]:checked')).map(function(c){return c.value;});
+  var body = {disclose: fields, nationalityIn: list($('zkpNationality').value.toUpperCase()), issuingCountryIn: list($('zkpIssuing').value.toUpperCase()),
+    purpose: $('purpose').value, devMode: $('zkpDev').checked, faceMatch: $('zkpFace').checked, strict: $('zkpStrict').checked};
+  if (age) body.minAge = parseInt(age, 10);
+  return body;
+}
+function progress(text){ var p = $('progress'); p.textContent = text || ''; p.hidden = !text; }
 function waitLinks(){
   var tabs = $('qrTabs'), links = $('links');
   tabs.textContent = ''; links.textContent = '';
@@ -192,6 +247,8 @@ function waitLinks(){
     if (l.note) links.appendChild(el('p', l.note, 'hint'));
   });
   setQr(scannable.length ? scannable[0].id : '');
+  $('qr').hidden = !scannable.length;
+  progress('');
   show('wait');
 }
 function setQr(id){
@@ -210,6 +267,13 @@ function poll(){
   fetch(api + '/sessions/' + session.sessionId + '?token=' + encodeURIComponent(session.token)).then(function(r){ return r.json(); }).then(function(j){
     if (j.state === 'done') return result(j.result);
     if (j.state === 'expired') { $('countdown').textContent = '請求已過期，請重新建立'; return; }
+    if (api === '/api/zkpassport') {
+      if (j.state === 'failed' || j.state === 'rejected') { progress(''); $('countdown').textContent = ZKP_FAIL[j.code || j.state] || ('無法完成：' + (j.code || j.state)); return; }
+      if (j.links && !session.links) { session.links = j.links; waitLinks(); }
+      var text = ZKP_STATES[j.state] || '';
+      if (j.state === 'receiving') text += '（' + j.received + ' / ' + j.total + '）';
+      progress(text);
+    }
     timer = setTimeout(poll, 2000);
   }).catch(function(){ timer = setTimeout(poll, 4000); });
 }
@@ -217,7 +281,7 @@ $('dcapi').addEventListener('click',function(){
   $('askError').hidden = true;
   var body;
   try { body = standardBody('dcapi'); } catch (e) { return fail(e); }
-  api = '/api/vp'; session = null;
+  attempts++; api = '/api/vp'; session = null;
   if (dcAttempt) dcAttempt.abort();
   // Each attempt keeps its own session and abort signal, so a cancelled one can neither answer nor end a newer one.
   var attempt = new AbortController(), mine = null;
@@ -276,6 +340,31 @@ function standardResult(r, d){
     d.appendChild(box);
   });
 }
+function rows(title, list){
+  var box = el('div');
+  if (!list || !list.length) return box;
+  box.appendChild(el('h3', title));
+  var t = el('table');
+  list.forEach(function(f){ var tr = el('tr'); tr.appendChild(el('td', f.name)); tr.appendChild(el('td', f.value)); t.appendChild(tr); });
+  box.appendChild(t); return box;
+}
+function zkpResult(r, d){
+  var tags = el('p');
+  tags.appendChild(el('span', r.verified ? '證明有效' : '證明無效', 'tag ' + (r.verified ? 'PASS' : 'FAIL')));
+  if (r.version) tags.appendChild(el('span', '電路 ' + r.version, 'tag'));
+  if (r.devMode) tags.appendChild(el('span', '測試證件', 'tag WARN'));
+  if (r.faceMatch) tags.appendChild(el('span', '人臉比對：' + r.faceMatch.kind + (r.faceMatch.strict ? '（嚴格）' : '') + '，' + r.faceMatch.environment, 'tag'));
+  d.appendChild(tags);
+  d.appendChild(rows('揭露的欄位', r.disclosed));
+  d.appendChild(rows('證明的條件', r.conditions));
+  var info = [];
+  if (r.proofDate) info.push({name:'證明日期', value: new Date(r.proofDate * 1000).toLocaleDateString()});
+  if (r.uniqueIdentifier) info.push({name:'本網站專屬識別碼' + (r.identifierType ? '（' + r.identifierType + '）' : ''), value: r.uniqueIdentifier});
+  if (r.csca) info.push({name:'簽發國根憑證', value: (r.csca.countries || []).join('、') + '：登錄中 ' + r.csca.inPackage + ' 把，' + r.csca.anchored + ' 把在本伺服器的信任錨點' + (r.csca.error ? '（' + r.csca.error + '）' : '')});
+  if (r.registryAsOf) info.push({name:'登錄狀態', value:'無法連線登錄，採用 ' + new Date(r.registryAsOf * 1000).toLocaleString() + ' 的紀錄'});
+  d.appendChild(rows('驗證資訊', info));
+  if (r.errors && r.errors.length) { d.appendChild(el('h3', '與請求不符的項目')); var u = el('ul'); r.errors.forEach(function(e){ u.appendChild(el('li', e)); }); d.appendChild(u); }
+}
 function twdiwResult(r, d){
   var t = el('table');
   (r.fields || []).forEach(function(f){ var tr = el('tr'); tr.appendChild(el('td', f.name)); tr.appendChild(el('td', f.value)); t.appendChild(tr); });
@@ -291,14 +380,77 @@ function result(r){
   clearTimeout(timer);
   var v = $('verdict'); v.textContent = r.summary; v.className = 'verdict ' + (r.accepted ? 'ok' : 'bad');
   var d = $('detail'); d.textContent = '';
-  if (r.credentials || r.sessionChecks) standardResult(r, d); else twdiwResult(r, d);
+  if (r.credentials || r.sessionChecks) standardResult(r, d); else if (r.disclosed) zkpResult(r, d); else twdiwResult(r, d);
+  last = session && r.browserProofs > 0 && zkWeb ? {api: api, id: session.sessionId, token: session.token, count: r.browserProofs} : null;
+  zkReset();
   session = null; show('done');
 }
-$('cancel').addEventListener('click',function(){ session = null; clearTimeout(timer); show('ask'); });
+function zkReset(){
+  zkWorkers.forEach(function(w){ w.terminate(); }); zkWorkers = [];
+  $('zkBox').hidden = !last;
+  $('zkRun').disabled = false;
+  $('zkSummary').textContent = last ? ('伺服器驗過 ' + last.count + ' 個零知識證明，可在瀏覽器再驗一次。') : '';
+  $('zkSummary').className = '';
+  $('zkTable').textContent = '';
+  $('zkReleases').textContent = zkReleases.length ? ('瀏覽器驗證程式：' + zkReleases.map(function(r){ return r.npm + ' ' + r.version + '（aztec-packages ' + String(r.revision || '').slice(0, 8) + '）'; }).join('；')) : '';
+}
+$('zkRun').addEventListener('click', function(){
+  if (!last) return;
+  var run = last;
+  $('zkRun').disabled = true;
+  $('zkSummary').textContent = '下載證明…';
+  fetch(run.api + '/sessions/' + run.id + '/proofs?token=' + encodeURIComponent(run.token)).then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function(j){
+    var proofs = j.proofs || [], t = $('zkTable'), cells = [], done = 0, passed = 0, groups = {};
+    if (!proofs.length) throw new Error('沒有可在瀏覽器驗證的證明');
+    proofs.forEach(function(p, i){
+      var tr = el('tr'), state = el('td', '等待中');
+      tr.appendChild(el('td', p.label)); tr.appendChild(state); t.appendChild(tr); cells.push(state);
+      (groups[p.backend] = groups[p.backend] || []).push(i);
+    });
+    $('zkSummary').textContent = '在瀏覽器驗證 ' + proofs.length + ' 個證明…';
+    function finish(){
+      if (done < proofs.length) return;
+      var ok = passed === proofs.length;
+      $('zkSummary').textContent = ok ? ('瀏覽器驗證：' + proofs.length + ' 個證明全部有效，與伺服器的結果一致') : ('瀏覽器驗證：' + (proofs.length - passed) + ' 個證明無效或無法驗證');
+      $('zkSummary').className = ok ? 'PASS' : 'FAIL';
+    }
+    Object.keys(groups).forEach(function(backend){
+      var dir = ZK_DIRS[backend], idx = groups[backend];
+      var failAll = function(msg){ idx.forEach(function(i){ if (cells[i].dataset.done) return; cells[i].dataset.done = '1'; cells[i].textContent = '無法驗證：' + msg; cells[i].className = 'FAIL'; done++; }); finish(); };
+      if (!dir) return failAll('不支援的版本 ' + backend);
+      var w;
+      try { w = new Worker('/verify/zk/' + dir + '/verifier.js'); } catch (e) { return failAll(e.message); }
+      zkWorkers.push(w);
+      idx.forEach(function(i){ cells[i].textContent = '驗證中'; });
+      w.onmessage = function(ev){
+        var m = ev.data;
+        if (m.type === 'result') {
+          var c = cells[idx[m.index]];
+          c.dataset.done = '1';
+          c.textContent = m.verified ? ('有效（' + m.ms + ' ms，金鑰 SHA-256 ' + String(m.vkSha256 || '').slice(0, 16) + '…）') : ('無效' + (m.error ? '：' + m.error : ''));
+          c.className = m.verified ? 'PASS' : 'FAIL';
+          done++; if (m.verified) passed++;
+          finish();
+        } else if (m.type === 'error') { failAll(m.message); w.terminate(); }
+        else if (m.type === 'done') w.terminate();
+      };
+      w.onerror = function(e){ failAll(e.message || '無法執行 WebAssembly'); };
+      w.postMessage({proofs: idx.map(function(i){ return proofs[i]; })});
+    });
+  }).catch(function(e){ $('zkSummary').textContent = '無法在瀏覽器驗證：' + e.message; $('zkSummary').className = 'FAIL'; $('zkRun').disabled = false; });
+});
+$('cancel').addEventListener('click',function(){
+  if (session && api === '/api/zkpassport') fetch('/api/zkpassport/sessions/' + session.sessionId + '/cancel?token=' + encodeURIComponent(session.token), {method:'POST'}).catch(function(){});
+  attempts++; session = null; clearTimeout(timer); progress(''); show('ask');
+});
 $('dcCancel').addEventListener('click',function(){ if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; } session = null; show('ask'); });
-$('again').addEventListener('click',function(){ show('ask'); });
+$('again').addEventListener('click',function(){ last = null; zkReset(); show('ask'); });
 fetch('/api/vp/presets').then(function(r){ return r.json(); }).then(function(j){
   standard = j.standard;
+  zkWeb = !!j.zkWeb; zkReleases = j.zkWebReleases || [];
   presets = j.presets.filter(function(p){ return standard || p.kind !== 'dcql'; });
   var sel = $('preset'), groups = {};
   presets.forEach(function(p){
@@ -321,6 +473,8 @@ fetch('/api/vp/presets').then(function(r){ return r.json(); }).then(function(j){
 <li>只顯示查驗方要求的欄位；皮夾多送的欄位不會顯示或保存。</li>
 <li>為檢查卡片是否被撤銷，伺服器會向發卡者的狀態清單與數位發展部的信任清單查詢，查詢內容不含欄位值。</li>
 <li>以瀏覽器數位憑證 API 出示時，加密的回應由這個頁面轉交伺服器解密與檢查，請求綁定這個網站的網址。</li>
+<li>zkPassport 的請求經 zkPassport 的轉送伺服器（端對端加密）往返，伺服器只收到證明與證明揭露的欄位。</li>
+<li>選擇在瀏覽器重新驗證時，這個頁面向伺服器取得零知識證明與驗證金鑰（不含揭露的欄位），在這台裝置以 WebAssembly 檢查，不傳給其他網站。</li>
 </ul>
 <p><a href="/verify">回到網頁查驗</a></p>
 </section></main></body></html>"""

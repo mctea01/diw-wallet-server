@@ -1,0 +1,18 @@
+{
+  "name": "diw-server-zk-web",
+  "private": true,
+  "description": "Barretenberg WebAssembly verifier for the /verify page (built into the server's resources)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/verifier.test.mjs"
+  },
+  "dependencies": {
+    "bb6": "npm:@aztec-foundation/bb.js@6.0.0",
+    "bb5": "npm:@aztec/bb.js@5.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
