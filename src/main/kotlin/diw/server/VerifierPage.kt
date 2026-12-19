@@ -76,6 +76,15 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <label class="inline"><input type="checkbox" id="zkpDev">接受 zkPassport 測試證件（開發模式，使用 Sepolia 登錄）</label>
     <p class="hint">證明在持有人的手機上產生，伺服器以原生程式庫驗證證明並對照 zkPassport 電路登錄與本伺服器的護照根憑證。</p>
   </div>
+  <div id="claimsBox" hidden>
+    <label for="extraClaims">再加上的欄位（選填）</label>
+    <input type="text" id="extraClaims" placeholder="憑證內的欄位名稱，以逗號分隔">
+    <p class="hint">加上的欄位每一組都要有；持有人的憑證沒有這些欄位就無法回答。</p>
+  </div>
+  <div id="bondsBox" hidden>
+    <div id="bondsParams"></div>
+    <p class="hint">持有人的錢包從保存的 MyData 文件當場計算答案，只揭露是或否；憑證帶著這個問題與文件指紋，查驗方沒有原檔無法重算，屬於「持有人衍生」。</p>
+  </div>
   <details id="dcqlBox" hidden>
     <summary>進階：檢視或編輯 DCQL</summary>
     <textarea id="dcql" spellcheck="false" aria-label="DCQL"></textarea>
@@ -85,8 +94,8 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <h2 style="margin-top:20px">2. 查驗規則</h2>
     <label>接受的保證層級</label>
     <label class="inline"><input type="checkbox" name="accept" value="TRUSTED_ISSUER" checked>信任清單或信任根內的發行端（T1、T2）</label>
-    <label class="inline"><input type="checkbox" name="accept" value="DOCUMENT_DERIVED" checked>機關簽章文件衍生，附 zkPDF 證明</label>
-    <label class="inline"><input type="checkbox" name="accept" value="HOLDER_DERIVED">持有人衍生或自簽（文件衍生、護照 Photo ID）</label>
+    <label class="inline"><input type="checkbox" name="accept" value="DOCUMENT_DERIVED" checked>機關簽章文件衍生：附 zkPDF 證明，或護照晶片被動驗證在本處重做通過</label>
+    <label class="inline"><input type="checkbox" name="accept" value="HOLDER_DERIVED">持有人衍生或自簽（文件衍生、護照 Photo ID、彙整身分憑證、Bonds MyData 問答）</label>
     <label class="inline"><input type="checkbox" name="accept" value="OTHER_ISSUER">其他可驗證的發行端（T3）</label>
     <label class="inline"><input type="checkbox" name="accept" value="SANDBOX">測試環境的發行端</label>
     <label for="risk">用途風險（決定撤銷狀態要多嚴格）</label>
@@ -147,7 +156,7 @@ var ZKP_STATES = {connecting:'正在連線 zkPassport 的轉送伺服器…',wai
 var ZKP_FAIL = {rejected:'持有人拒絕了這次請求',expired:'請求已過期，請重新建立',cancelled:'已取消',connection:'無法連線 zkPassport 的轉送伺服器',unsupported_document:'持有人的證件不受支援',proof_failed:'持有人的手機無法產生證明',holder_error:'持有人的 App 回報錯誤',native_unavailable:'伺服器無法驗證證明（原生程式庫或電路未就緒）'};
 var CHECKS = {'signature and holder binding':'簽章與持有者綁定','issuer trust':'發行端信任','validFrom':'生效時間','validUntil':'到期時間','status':'撤銷狀態','KB-JWT aud':'金鑰綁定對象','KB-JWT iat':'金鑰綁定時間','key binding':'金鑰綁定','type':'類型','vct':'類型（vct）','requested claims':'要求的欄位','pseudonym':'假名','state':'state 參數','vp_token ids':'回應的證件代號','requested credentials':'要求的證件'};
 var STATUS = {PASS:'通過',FAIL:'未通過',WARN:'注意',UNKNOWN:'未知'};
-var LEVELS = {TRUSTED_ISSUER:'信任清單發行端',DOCUMENT_DERIVED:'機關文件衍生（zkPDF）',HOLDER_DERIVED:'持有人衍生',OTHER_ISSUER:'其他發行端',SANDBOX:'測試環境'};
+var LEVELS = {TRUSTED_ISSUER:'信任清單發行端',DOCUMENT_DERIVED:'機關簽章文件衍生',HOLDER_DERIVED:'持有人衍生',OTHER_ISSUER:'其他發行端',SANDBOX:'測試環境'};
 var VERDICT = {ACCEPT:'可接受',CAUTION:'需留意',REJECT:'拒絕'};
 var FINDING = {VALID:'有效',VALID_TLS_ONLY:'有效（狀態清單只經 TLS 確認）',VALID_UNVERIFIED:'有效（狀態清單未驗章）',REVOKED:'已撤銷',SUSPENDED:'已停用',NO_STATUS:'沒有狀態參照',UNKNOWN:'無法取得',NOT_CHECKED:'未檢查'};
 var hasDcApi = typeof window.DigitalCredential !== 'undefined' && navigator.credentials && typeof navigator.credentials.get === 'function';
@@ -169,14 +178,19 @@ function choose(){
   $('fieldsBox').hidden = dcql || zkp;
   $('zkpBox').hidden = !zkp;
   $('typeBox').hidden = !current.typeInput;
+  $('claimsBox').hidden = !current.claimsInput;
+  $('extraClaims').value = '';
   $('dcqlBox').hidden = !dcql;
   $('policyBox').hidden = !dcql;
   $('dcqlBox').open = current.id === 'custom';
   if (dcql) $('dcql').value = JSON.stringify(current.dcql, null, 2);
-  $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput;
+  bondsForm();
+  holderLevel();
+  $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput || !!current.bonds;
   $('dcapiHint').textContent = zkp ? 'zkPassport 由持有人的 App 經 zkPassport 的轉送伺服器回應，不經瀏覽器數位憑證 API。' :
     !dcql ? '數位憑證皮夾的官方方言不支援瀏覽器數位憑證 API。' :
     current.typeInput ? 'W3C 憑證不會出現在系統的數位憑證選擇器，請用 QR Code 或連結。' :
+    current.bonds ? 'Bonds 文件衍生的問題只能放在連結的請求內，請用 QR Code 或連結。' :
     !hasDcApi ? '這個瀏覽器不支援數位憑證 API（需 Chrome 或 Edge 141 以上、Safari 26 以上）。' : '只要求 mdoc 證件時，也會以 ISO 18013-7 附錄 C 請求。';
 }
 function w3cEdit(){
@@ -188,6 +202,55 @@ function w3cEdit(){
   $('dcql').value = JSON.stringify(q, null, 2);
 }
 ['w3cType','w3cClaims'].forEach(function(id){$(id).addEventListener('input', w3cEdit);});
+var holderBefore = null;
+function holderBox(){ return document.querySelector('input[name=accept][value=HOLDER_DERIVED]'); }
+// A holder-derived answer (a Bonds question, the identity bundle) is accepted only at that level, so it is ticked;
+// leaving it puts the level back as it was before.
+function holderLevel(){
+  if (!current.holderDerived) { if (holderBefore !== null) { holderBox().checked = holderBefore; holderBefore = null; } return; }
+  if (holderBefore === null) holderBefore = holderBox().checked;
+  holderBox().checked = true;
+}
+function claimsEdit(){
+  if (!current || !current.claimsInput) return;
+  var q = JSON.parse(JSON.stringify(current.dcql)), c = q.credentials[0];
+  list($('extraClaims').value).forEach(function(n, i){
+    if (c.claims.some(function(k){ return k.path.length === 1 && k.path[0] === n; })) return;
+    var id = 'extra' + i;
+    c.claims.push({id: id, path: [n]});
+    c.claim_sets.forEach(function(set){ set.push(id); });
+  });
+  $('dcql').value = JSON.stringify(q, null, 2);
+}
+$('extraClaims').addEventListener('input', claimsEdit);
+function bondsForm(){
+  var box = $('bondsParams'); box.textContent = '';
+  $('bondsBox').hidden = !current.bonds;
+  if (!current.bonds) return;
+  current.bonds.params.forEach(function(p){
+    var l = document.createElement('label'); l.htmlFor = 'bp_' + p.name; l.textContent = p.label; box.appendChild(l);
+    var i = document.createElement('input'); i.type = 'text'; i.id = 'bp_' + p.name; i.maxLength = 40; i.placeholder = p.placeholder;
+    i.addEventListener('input', bondsEdit); box.appendChild(i);
+  });
+  bondsEdit();
+}
+function bondsValue(name){ var i = $('bp_' + name); return i ? i.value.trim() : ''; }
+function bondsEdit(){
+  if (!current || !current.bonds) return;
+  var q = JSON.parse(JSON.stringify(current.dcql));
+  q.credentials[0].claims = current.bonds.claims.filter(function(c){ return !c.needs || bondsValue(c.needs); })
+    .map(function(c){ return {path: [c.claim]}; });
+  $('dcql').value = JSON.stringify(q, null, 2);
+}
+function bondsRule(){
+  if (!current.bonds) return null;
+  var params = {};
+  current.bonds.params.forEach(function(p){
+    var v = bondsValue(p.name);
+    if (v) params[p.name] = v; else if (p.required) throw new Error('請填寫「' + p.label + '」');
+  });
+  return {id: current.bonds.rule, params: params};
+}
 $('preset').addEventListener('change', choose);
 function standardBody(mode){
   var dcql;
@@ -195,7 +258,7 @@ function standardBody(mode){
   var accept = Array.prototype.slice.call(document.querySelectorAll('input[name=accept]:checked')).map(function(c){return c.value;});
   if (!accept.length) throw new Error('請至少勾選一個接受的保證層級');
   return {mode: mode, dcql: dcql, title: current.title, purpose: $('purpose').value, accept: accept, risk: $('risk').value,
-    clientIdPrefix: $('prefix').value, responseMode: $('encrypt').checked ? 'direct_post.jwt' : 'direct_post'};
+    clientIdPrefix: $('prefix').value, responseMode: $('encrypt').checked ? 'direct_post.jwt' : 'direct_post', bondsRule: bondsRule()};
 }
 function fail(e){ var err = $('askError'); err.textContent = '無法建立查驗：' + e.message; err.hidden = false; show('ask'); }
 $('start').addEventListener('click',function(){

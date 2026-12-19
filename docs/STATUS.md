@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-19（網頁查驗端可選的 `verifier_zk` 以原生程式庫驗證 zkPDF 與 zkPassport 零知識證明並可在瀏覽器以 Barretenberg 官方 WebAssembly 再驗一次，Bonds 年齡查驗主機支援 zkID 6.0.0 證明並保留 Bonds 相容版）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-19（網頁查驗端修正護照衍生憑證被 HTTP 400 拒絕、改用錢包已信任的根憑證簽標準查驗請求，並加入 Bonds 的戶籍、所得、勞保問答）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -24,7 +24,7 @@
 | 中繼 `/zktls/relay/{room}` | `relay`（預設） | 可用 | `ServerTest` | 只轉送端對端加密的資料；超過 `relay_max_frame_kb` 很多的訊框（Ktor 讀取上限）也以「Room limit」結束（2026-11-21 修正，之前誤報「Room expired」） |
 | zkTLS 查驗主機與網頁證明回執 | `zktls` | 可用 | `ZkTlsHostTest`（原生 TLSNotary 端對端） | 需要含 `tlsn` 的原生程式庫 |
 | Bonds 年齡查驗主機 `/api/zkp/*` | `bonds-age` | 可用 | `BondsAgeTest` | 預設只轉送；轉送模式依查驗方手機送來的 `z` 請求 zkID 6.0.0 或 Bonds 相容證明；主機驗證安裝兩版金鑰並依已安裝的最新版請求，收到 Bonds 相容版時加註提示；每次驗證載入 432 MB 驗證金鑰，不適合 1 GB 主機 |
-| 網頁查驗端 `/verify` | `verifier` | 可用 | `VerifierTest`、`StandardVerifierTest`（W3C JWT 憑證端對端、加密回應、數位憑證 API 請求） | 錢包支援的全部證件：OpenID4VP 1.0 與 DCQL（mdoc、SD-JWT VC、W3C JWT 與 Data Integrity），以 QR Code、直接開啟本錢包或其他皮夾、瀏覽器數位憑證 API（含 ISO 18013-7 附錄 C）出示；數位憑證皮夾卡片與 Bonds 自發卡沿用官方方言，可直接開啟官方 App；mdoc 零知識證明不提供。`verifier_zk`（可選，需要含 UltraHonk 的原生程式庫）驗 zkPDF 證據與 zkPassport 回應（`VerifierZkTest` 以模擬的 zkPassport 工作階段測試；真實證明的驗證沿用錢包 core 的測試），並提供瀏覽器 WASM 重新驗證（`web/zk` 的 `node --test`，以 Chromium 在頁面 CSP 下實測 bb 6.0.0 與 5.0.0 的有效與竄改證明） |
+| 網頁查驗端 `/verify` | `verifier` | 可用 | `VerifierTest`、`StandardVerifierTest`（W3C JWT 憑證端對端、加密回應、數位憑證 API 請求）、`DerivedPresentationTest`（以錢包 core 的持有端出示護照衍生憑證與 Bonds 戶籍問答） | 錢包支援的全部證件：OpenID4VP 1.0 與 DCQL（mdoc、SD-JWT VC、W3C JWT 與 Data Integrity），以 QR Code、直接開啟本錢包或其他皮夾、瀏覽器數位憑證 API（含 ISO 18013-7 附錄 C）出示；數位憑證皮夾卡片與 Bonds 自發卡沿用官方方言，可直接開啟官方 App；mdoc 零知識證明不提供。護照衍生憑證附 DG1、DG2、SOD 時重做被動驗證，通過且欄位相符為「機關簽章文件衍生」（2026-12-19 修正：沒有 claims 的 SD-JWT 查詢曾讓 core 拋例外，錢包收到 HTTP 400）；Bonds 的 MyData 問答（戶籍、所得、勞保）帶 `bonds_rule`，只走連結與 QR Code。標準查驗的 X.509 憑證預設是 zkTLS 的簽章金鑰，沒有 zkTLS 時 `/info` 改列查驗憑證的根，錢包加入信任後顯示 T2（2026-12-19 修正：原本另用一把錢包不認得的根，顯示 T3）。`verifier_zk`（可選，需要含 UltraHonk 的原生程式庫）驗 zkPDF 證據與 zkPassport 回應（`VerifierZkTest` 以模擬的 zkPassport 工作階段測試；真實證明的驗證沿用錢包 core 的測試），並提供瀏覽器 WASM 重新驗證（`web/zk` 的 `node --test`，以 Chromium 在頁面 CSP 下實測 bb 6.0.0 與 5.0.0 的有效與竄改證明） |
 | 行動自然人憑證簽署 `/twfido/sign` | `twfido` | 可用；沒有以真實 SP 帳號驗收 | `TwFidoHostTest`（本機模擬的內政部服務） | 需要內政部核發的 SP 帳號 |
 | 信任聯盟（OpenID Federation 1.0） | `federation` | 可用 | `FederationTest` | 可當下級，也可當上級 |
 | 本專案 OPRF `/oprf/v1/*` | `oprf` | 可用 | `OprfHostTest` | 需要含 `oprf` 的原生程式庫 |
@@ -74,7 +74,7 @@
 - 自己的 zkPassport 證明器與臨時證明器搭配實體護照與手機，含 FaceMatch 的真實金鑰證明憑證鏈。
 - 兩台手機透過 OpenID4VP 轉送信箱完成線上查驗。
 - 網頁查驗端的 `verifier_zk`：以完整版原生程式庫對真實的文件衍生憑證（zkPDF）與 zkPassport 回應（官方 App 與本錢包）驗證，並在 Chrome、Safari、Firefox 執行瀏覽器 WASM 重新驗證。
-- 網頁查驗端以實際皮夾出示：本錢包、EUDI 參考皮夾與 Multipaz 皮夾掃描或直接開啟、Chrome／Safari 的數位憑證 API（含附錄 C 的 mdoc）。自動測試只以模擬持卡人涵蓋 W3C JWT 憑證，mdoc、SD-JWT VC 與附錄 C 回應的驗證沿用錢包 core 的測試。
+- 網頁查驗端以實際皮夾出示：本錢包、EUDI 參考皮夾與 Multipaz 皮夾掃描或直接開啟、Chrome／Safari 的數位憑證 API（含附錄 C 的 mdoc）；本錢包出示真實護照衍生憑證（台灣 CSCA）與 Bonds 戶籍問答。自動測試以模擬持卡人涵蓋 W3C JWT 憑證，以錢包 core 的持有端涵蓋護照衍生憑證（測試 CSCA）與 Bonds 戶籍問答，mdoc 與附錄 C 回應的驗證沿用錢包 core 的測試。
 - 臨時證明器在真正的 Windows、macOS 與 Linux ARM64 上執行。
 - 在實際主機上升級舊設定檔：systemd 服務檔的 `ExecStartPre`（`-+` 前綴與 `env -u`）、compose 的 `config-upgrade` 指令與原生執行檔版。
 - 相容版程式庫在使用者 1 GB VPS（以 `diw-server native-check` 確認）與不支援 x86-64-v2 的 CPU 上執行。
