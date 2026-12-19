@@ -19,7 +19,8 @@ const RELEASES = {
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-// The data: URL modules of bb.js are replaced by empty strings; the worker passes wasmPath instead.
+// The data: URL modules of bb.js are replaced by empty strings; the worker loads barretenberg.wasm.gz from beside
+// itself instead.
 const noEmbeddedWasm = {
   name: 'no-embedded-wasm',
   setup(b) {

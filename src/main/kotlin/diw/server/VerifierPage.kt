@@ -432,7 +432,7 @@ $('zkRun').addEventListener('click', function(){
         else if (m.type === 'done') w.terminate();
       };
       w.onerror = function(e){ failAll(e.message || '無法執行 WebAssembly'); };
-      w.postMessage({wasmPath: new URL('/verify/zk/' + dir + '/barretenberg.wasm.gz', location.href).href, proofs: idx.map(function(i){ return proofs[i]; })});
+      w.postMessage({proofs: idx.map(function(i){ return proofs[i]; })});
     });
   }).catch(function(e){ $('zkSummary').textContent = '無法在瀏覽器驗證：' + e.message; $('zkSummary').className = 'FAIL'; $('zkRun').disabled = false; });
 });

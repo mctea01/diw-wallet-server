@@ -27,18 +27,19 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => server.close());
 
-const shim = (bundle) => `
+const shim = (bundle, location) => `
 const { parentPort } = require('node:worker_threads');
 globalThis.self = globalThis;
+globalThis.location = new URL(${JSON.stringify(location)});
 globalThis.crossOriginIsolated = false;
 self.postMessage = (m) => parentPort.postMessage(m);
-parentPort.on('message', (data) => self.onmessage({ data }));
+parentPort.on('message', (data) => self.onmessage({ data, origin: '' }));
 require(${JSON.stringify(bundle)});
 `;
 
 function run(name, proofs) {
   return new Promise((resolvePromise, reject) => {
-    const worker = new Worker(shim(join(out, name, 'verifier.js')), { eval: true });
+    const worker = new Worker(shim(join(out, name, 'verifier.js'), `${base}/${name}/verifier.js`), { eval: true });
     const results = [];
     worker.on('message', (m) => {
       if (m.type === 'result') results.push(m);
@@ -49,7 +50,7 @@ function run(name, proofs) {
       }
     });
     worker.on('error', reject);
-    worker.postMessage({ wasmPath: `${base}/${name}/barretenberg.wasm.gz`, proofs });
+    worker.postMessage({ proofs });
   });
 }
 

@@ -49,7 +49,11 @@ async function sha256(bytes) {
 }
 
 self.onmessage = async (event) => {
-  const { wasmPath, proofs } = event.data;
+  // A dedicated worker hears only the page that started it, whose messages carry an empty origin; anything else is
+  // ignored. The WebAssembly comes from beside this script, never from a path in a message.
+  if (event.origin !== '' && event.origin !== self.location.origin) return;
+  const { proofs } = event.data;
+  const wasmPath = new URL('barretenberg.wasm.gz', self.location.href).href;
   let bb;
   try {
     bb = await backend(wasmPath);
