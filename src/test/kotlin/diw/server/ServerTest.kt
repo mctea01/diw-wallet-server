@@ -87,13 +87,14 @@ class ServerTest {
         start(Server(config()))
         val ws = wsClient()
         val id = room()
-        val a = ws.webSocketSession("/zktls/relay/$id")
-        val b = ws.webSocketSession("/zktls/relay/$id")
-        val c = ws.webSocketSession("/zktls/relay/$id")
-        assertEquals(CloseReason.Codes.TRY_AGAIN_LATER.code, c.closeReason.await()?.code)
+        // The handshake completes before the room counts the peer, so any one of the three may be the one refused
+        // (as in oneAddressHasBoundedConnections); waiting on the last alone hung when an earlier one lost the race.
+        val peers = List(3) { ws.webSocketSession("/zktls/relay/$id") }
+        val third = withTimeout(10_000) { select { peers.forEach { s -> s.closeReason.onAwait { s } } } }
+        assertEquals(CloseReason.Codes.TRY_AGAIN_LATER.code, third.closeReason.await()?.code)
         val bad = ws.webSocketSession("/zktls/relay/not-a-room")
-        assertEquals(CloseReason.Codes.CANNOT_ACCEPT.code, bad.closeReason.await()?.code)
-        a.close(); b.close()
+        assertEquals(CloseReason.Codes.CANNOT_ACCEPT.code, withTimeout(10_000) { bad.closeReason.await() }?.code)
+        peers.filter { it !== third }.forEach { it.close() }
     }
 
     @Test
