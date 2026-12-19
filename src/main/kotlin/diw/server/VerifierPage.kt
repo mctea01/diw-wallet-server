@@ -76,6 +76,11 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <label class="inline"><input type="checkbox" id="zkpDev">接受 zkPassport 測試證件（開發模式，使用 Sepolia 登錄）</label>
     <p class="hint">證明在持有人的手機上產生，伺服器以原生程式庫驗證證明並對照 zkPassport 電路登錄與本伺服器的護照根憑證。</p>
   </div>
+  <div id="claimsBox" hidden>
+    <label for="extraClaims">再加上的欄位（選填）</label>
+    <input type="text" id="extraClaims" placeholder="憑證內的欄位名稱，以逗號分隔">
+    <p class="hint">加上的欄位每一組都要有；持有人的憑證沒有這些欄位就無法回答。</p>
+  </div>
   <div id="bondsBox" hidden>
     <div id="bondsParams"></div>
     <p class="hint">持有人的錢包從保存的 MyData 文件當場計算答案，只揭露是或否；憑證帶著這個問題與文件指紋，查驗方沒有原檔無法重算，屬於「持有人衍生」。</p>
@@ -90,7 +95,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <label>接受的保證層級</label>
     <label class="inline"><input type="checkbox" name="accept" value="TRUSTED_ISSUER" checked>信任清單或信任根內的發行端（T1、T2）</label>
     <label class="inline"><input type="checkbox" name="accept" value="DOCUMENT_DERIVED" checked>機關簽章文件衍生：附 zkPDF 證明，或護照晶片被動驗證在本處重做通過</label>
-    <label class="inline"><input type="checkbox" name="accept" value="HOLDER_DERIVED">持有人衍生或自簽（文件衍生、護照 Photo ID、Bonds MyData 問答）</label>
+    <label class="inline"><input type="checkbox" name="accept" value="HOLDER_DERIVED">持有人衍生或自簽（文件衍生、護照 Photo ID、彙整身分憑證、Bonds MyData 問答）</label>
     <label class="inline"><input type="checkbox" name="accept" value="OTHER_ISSUER">其他可驗證的發行端（T3）</label>
     <label class="inline"><input type="checkbox" name="accept" value="SANDBOX">測試環境的發行端</label>
     <label for="risk">用途風險（決定撤銷狀態要多嚴格）</label>
@@ -173,11 +178,14 @@ function choose(){
   $('fieldsBox').hidden = dcql || zkp;
   $('zkpBox').hidden = !zkp;
   $('typeBox').hidden = !current.typeInput;
+  $('claimsBox').hidden = !current.claimsInput;
+  $('extraClaims').value = '';
   $('dcqlBox').hidden = !dcql;
   $('policyBox').hidden = !dcql;
   $('dcqlBox').open = current.id === 'custom';
   if (dcql) $('dcql').value = JSON.stringify(current.dcql, null, 2);
   bondsForm();
+  holderLevel();
   $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput || !!current.bonds;
   $('dcapiHint').textContent = zkp ? 'zkPassport 由持有人的 App 經 zkPassport 的轉送伺服器回應，不經瀏覽器數位憑證 API。' :
     !dcql ? '數位憑證皮夾的官方方言不支援瀏覽器數位憑證 API。' :
@@ -196,19 +204,34 @@ function w3cEdit(){
 ['w3cType','w3cClaims'].forEach(function(id){$(id).addEventListener('input', w3cEdit);});
 var holderBefore = null;
 function holderBox(){ return document.querySelector('input[name=accept][value=HOLDER_DERIVED]'); }
+// A holder-derived answer (a Bonds question, the identity bundle) is accepted only at that level, so it is ticked;
+// leaving it puts the level back as it was before.
+function holderLevel(){
+  if (!current.holderDerived) { if (holderBefore !== null) { holderBox().checked = holderBefore; holderBefore = null; } return; }
+  if (holderBefore === null) holderBefore = holderBox().checked;
+  holderBox().checked = true;
+}
+function claimsEdit(){
+  if (!current || !current.claimsInput) return;
+  var q = JSON.parse(JSON.stringify(current.dcql)), c = q.credentials[0];
+  list($('extraClaims').value).forEach(function(n, i){
+    if (c.claims.some(function(k){ return k.path.length === 1 && k.path[0] === n; })) return;
+    var id = 'extra' + i;
+    c.claims.push({id: id, path: [n]});
+    c.claim_sets.forEach(function(set){ set.push(id); });
+  });
+  $('dcql').value = JSON.stringify(q, null, 2);
+}
+$('extraClaims').addEventListener('input', claimsEdit);
 function bondsForm(){
   var box = $('bondsParams'); box.textContent = '';
   $('bondsBox').hidden = !current.bonds;
-  // Leaving a Bonds question puts the holder-derived level back as it was before.
-  if (!current.bonds) { if (holderBefore !== null) { holderBox().checked = holderBefore; holderBefore = null; } return; }
-  if (holderBefore === null) holderBefore = holderBox().checked;
+  if (!current.bonds) return;
   current.bonds.params.forEach(function(p){
     var l = document.createElement('label'); l.htmlFor = 'bp_' + p.name; l.textContent = p.label; box.appendChild(l);
     var i = document.createElement('input'); i.type = 'text'; i.id = 'bp_' + p.name; i.maxLength = 40; i.placeholder = p.placeholder;
     i.addEventListener('input', bondsEdit); box.appendChild(i);
   });
-  // The answer is the holder wallet's computation: only the holder-derived level can accept it.
-  holderBox().checked = true;
   bondsEdit();
 }
 function bondsValue(name){ var i = $('bp_' + name); return i ? i.value.trim() : ''; }

@@ -123,7 +123,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 - 協定與檢查都在錢包 core（`PresentationVerifier`、`DcApiRequests`、`RequestObjectBuilder`），服務端不另外實作：mdoc 的發證者簽章、裝置簽章與 SessionTranscript；SD-JWT VC 的 KB-JWT、揭露與發證者信任；W3C JWT（jwt_vp 的持有者簽章、`aud`、`nonce`、持有者綁定，憑證的發證者簽章、類型、效期與要求的欄位）；Data Integrity 與 bbs-2023；衍生憑證的證據。結果依頁面選的保證層級（`VerificationPolicy`）與風險等級判定，逐張顯示信任層級、狀態與檢查項目。
 - 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
-- 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本不列欄位，由持有人在同意畫面選擇，證據逐欄列出來源與信任等級；vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
+- 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。文件衍生憑證的範本要求文件標題、簽章者與簽章時間（`claim_sets` 依序退到只要標題或檔名）。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本要求姓名、出生日期與身分證號，`claim_sets` 依序退到較少的欄位，證據逐欄列出來源與信任等級，結果一律是「持有人衍生」，頁面會自動勾選該層級。兩者都可在頁面加上其他欄位（加到每一組）；沒列欄位的 SD-JWT 查詢不會揭露任何可選擇揭露的欄位。vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
 - 查驗端身分：與錢包已信任的根憑證相同。依序取 `verifier_x509_pem`、zkTLS 的簽章金鑰（`signing.pem`，啟用 `zktls` 時），否則 `verifier_key_dir/x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名，格式同 `keygen` 產生的簽章金鑰）；沒有 zkTLS 時 `/info` 的 `signing` 與信任聯盟的 `signing_root_sha256` 改列這把憑證的根，所以加入信任的錢包看到的標準查驗請求是 T2。用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證，`x5c` 帶到根憑證之前的整條鏈；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
 - `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
 

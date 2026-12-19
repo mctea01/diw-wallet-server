@@ -131,6 +131,10 @@ data class VerifierPreset(
     val typeInput: Boolean = false,
     /** A Bonds holder-derived question the page asks the parameters of (sent as bonds_rule). */
     val bonds: BondsQuestion? = null,
+    /** The page asks for more claims and adds them to every claim set. */
+    val claimsInput: Boolean = false,
+    /** Only the holder-derived level can accept the answer, so the page ticks it. */
+    val holderDerived: Boolean = false,
 )
 
 /**
@@ -166,10 +170,21 @@ object VerifierPresets {
         }
     })
 
-    private fun sdJwt(vct: String, claims: List<String>?) = dcql(buildJsonObject {
+    private fun sdJwt(vct: String, claims: List<String>) = dcql(buildJsonObject {
         put("id", "q0"); put("format", "dc+sd-jwt")
         putJsonObject("meta") { putJsonArray("vct_values") { add(vct) } }
-        claims?.let { c -> putJsonArray("claims") { c.forEach { addJsonObject { putJsonArray("path") { add(it) } } } } }
+        putJsonArray("claims") { claims.forEach { addJsonObject { putJsonArray("path") { add(it) } } } }
+    })
+
+    /**
+     * A derived credential's claims with [sets] as claim_sets, the first set the credential has answering: derived
+     * credentials differ in which claims they hold, and a query without claims would disclose none.
+     */
+    private fun derived(vct: String, sets: List<List<String>>) = dcql(buildJsonObject {
+        put("id", "q0"); put("format", "dc+sd-jwt")
+        putJsonObject("meta") { putJsonArray("vct_values") { add(vct) } }
+        putJsonArray("claims") { sets.flatten().distinct().forEach { c -> addJsonObject { put("id", c); putJsonArray("path") { add(c) } } } }
+        putJsonArray("claim_sets") { sets.forEach { set -> add(buildJsonArray { set.forEach { add(it) } }) } }
     })
 
     /**
@@ -177,16 +192,30 @@ object VerifierPresets {
      * claim, the photo and DG2 when the credential has them (the first claim set), else the claims every travel
      * document has (permit cards state no nationality, some chips hold no photo).
      */
-    private fun travel() = dcql(buildJsonObject {
-        put("id", "q0"); put("format", "dc+sd-jwt")
-        putJsonObject("meta") { putJsonArray("vct_values") { add(TRAVEL_DERIVED_VCT) } }
-        val all = with(TravelDocumentFields) {
-            listOf(DOCUMENT_CODE, ISSUING_STATE, SURNAME, GIVEN_NAMES, DOCUMENT_NUMBER, NATIONALITY, BIRTH_DATE, SEX, EXPIRY_DATE, PICTURE, CLAIM_DG1, CLAIM_DG2, CLAIM_SOD)
-        }
-        val core = with(TravelDocumentFields) { listOf(DOCUMENT_CODE, ISSUING_STATE, DOCUMENT_NUMBER, BIRTH_DATE, EXPIRY_DATE, CLAIM_DG1, CLAIM_SOD) }
-        putJsonArray("claims") { all.forEach { c -> addJsonObject { put("id", c); putJsonArray("path") { add(c) } } } }
-        putJsonArray("claim_sets") { add(buildJsonArray { all.forEach { add(it) } }); add(buildJsonArray { core.forEach { add(it) } }) }
-    })
+    private fun travel() = with(TravelDocumentFields) {
+        derived(TRAVEL_DERIVED_VCT, listOf(
+            listOf(DOCUMENT_CODE, ISSUING_STATE, SURNAME, GIVEN_NAMES, DOCUMENT_NUMBER, NATIONALITY, BIRTH_DATE, SEX, EXPIRY_DATE, PICTURE, CLAIM_DG1, CLAIM_DG2, CLAIM_SOD),
+            listOf(DOCUMENT_CODE, ISSUING_STATE, DOCUMENT_NUMBER, BIRTH_DATE, EXPIRY_DATE, CLAIM_DG1, CLAIM_SOD),
+        ))
+    }
+
+    /** The document a credential was derived from: its title, and who signed it and when when it was signed. */
+    private fun document() = with(DerivedCredentials) {
+        derived(DOCUMENT_DERIVED_VCT, listOf(
+            listOf(CLAIM_TITLE, CLAIM_SIGNER, CLAIM_SIGNED_AT),
+            listOf(CLAIM_TITLE),
+            listOf(CLAIM_FILE_NAME),
+        ))
+    }
+
+    /** Who the holder is: the name (in the holder's script or as in a travel document), birth date and national ID number, as many as the bundle has. */
+    private fun identity() = with(IdentityBundle) {
+        derived(IdentityBundle.VCT, listOf(
+            listOf(NAME, BIRTH_DATE, NATIONAL_ID_NUMBER), listOf(FULL_NAME, BIRTH_DATE, NATIONAL_ID_NUMBER),
+            listOf(NAME, BIRTH_DATE), listOf(FULL_NAME, BIRTH_DATE),
+            listOf(NAME), listOf(FULL_NAME),
+        ))
+    }
 
     private fun w3c(format: String) = dcql(buildJsonObject {
         put("id", "q0"); put("format", format)
@@ -210,9 +239,9 @@ object VerifierPresets {
             mdoc(PHOTO_ID, mapOf(PHOTO_NS to listOf("family_name", "given_name", "birth_date", "portrait", "nationality", "issuing_country", "document_number", "expiry_date"),
                 PHOTO_DG to listOf("dg1", "dg2", "sod")))),
         VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel()),
-        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由機關簽章文件衍生，可附 zkPDF 證明與時戳", "dcql", sdJwt(DOCUMENT_DERIVED_VCT, null)),
-        VerifierPreset("identity-bundle", "彙整身分憑證", "彙整身分憑證（SD-JWT VC）", "本錢包以持有人的個人資訊為基礎，彙整已有憑證、已簽署與未簽署檔案的身分欄位，證據逐欄列出來源與信任等級；持有人在同意畫面選擇揭露的欄位", "dcql",
-            sdJwt(IdentityBundle.VCT, null)),
+        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由文件衍生，可附 zkPDF 證明與時戳；要求文件標題與簽章者，可再加上文件內容的欄位", "dcql", document(), claimsInput = true),
+        VerifierPreset("identity-bundle", "彙整身分憑證", "彙整身分憑證（SD-JWT VC）", "本錢包以持有人的個人資訊為基礎，彙整已有憑證、已簽署與未簽署檔案的身分欄位，證據逐欄列出來源與信任等級。要求姓名、出生日期與身分證號，憑證沒有的欄位改以較少的欄位回答；可再加上其他欄位。屬於持有人衍生", "dcql",
+            identity(), claimsInput = true, holderDerived = true),
         VerifierPreset("bonds-household", BONDS, "戶籍：設籍縣市與設籍月數", "持有人從 MyData 下載的現戶全戶戶籍資料，錢包當場回答是否設籍於指定縣市（可加設籍滿幾個月），不揭露地址、身分證號與家人", "dcql",
             sdJwt(HolderDerivedTypes.household.vct, listOf("registered_in_city")),
             bonds = bonds(HolderDerivedTypes.household, DerivedRule.HOUSEHOLD,
@@ -247,6 +276,8 @@ object VerifierPresets {
                 put("id", p.id); put("group", p.group); put("title", p.title); put("detail", p.detail); put("kind", p.kind)
                 p.dcql?.let { put("dcql", it) }
                 if (p.typeInput) put("typeInput", true)
+                if (p.claimsInput) put("claimsInput", true)
+                if (p.holderDerived || p.bonds != null) put("holderDerived", true)
                 p.bonds?.let { b ->
                     putJsonObject("bonds") {
                         put("rule", b.rule)

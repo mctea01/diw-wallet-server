@@ -4,6 +4,10 @@ import diw.wallet.core.did.DidKeys
 import diw.wallet.core.document.DocumentInspector
 import diw.wallet.core.document.DocumentTrustSource
 import diw.wallet.core.document.derived.DerivedCredentials
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.putJsonArray
+import diw.wallet.core.document.derived.DerivedClaim
+import diw.wallet.core.document.derived.IdentityBundle
 import diw.wallet.core.document.derived.DerivedDocument
 import diw.wallet.core.document.derived.TravelDocumentFields
 import diw.wallet.core.document.mrtd.BerTlv
@@ -222,16 +226,19 @@ class DerivedPresentationTest {
         }
         val data = dump.encode()
         val report = DocumentInspector.inspect(data, "電子護照 WANG HSIAO MING.emrtd.json", chipTrust)
+        val claims = TravelDocumentFields.claims(dump, Clock.System.now().toString().take(4).toInt())
+        issue(w, TravelDocumentFields.VCT, DerivedDocument(report.sha256, report.format.mediaType, report.size),
+            listOfNotNull(TravelDocumentFields.evidence(report, dump)), claims)
+    }
+
+    /** Stores a credential of [vct] with [claims], issued by a one-time key of the wallet as the Files tab does. */
+    private suspend fun issue(w: Wallet, vct: String, document: DerivedDocument, evidence: List<JsonObject>, claims: List<DerivedClaim>) {
         val issuerInfo = w.area.createKey(null, SoftwareCreateKeySettings.Builder().build())
         val issuer = HolderKey(w.area, issuerInfo, shared = true, did = DidKeys.didKey(issuerInfo.ecPublicKey))
-        val doc = w.store.createDocument(displayName = "電子護照 WANG HSIAO MING.emrtd.json")
-        val cred = KeyBoundSdJwtVcCredential.create(doc, null, "sdjwt", w.area, TravelDocumentFields.VCT, SoftwareCreateKeySettings.Builder().build())
+        val doc = w.store.createDocument(displayName = vct)
+        val cred = KeyBoundSdJwtVcCredential.create(doc, null, "sdjwt", w.area, vct, SoftwareCreateKeySettings.Builder().build())
         val key = w.area.getKeyInfo(cred.alias).ecPublicKey
-        val claims = TravelDocumentFields.claims(dump, Clock.System.now().toString().take(4).toInt())
-        val compact = DerivedCredentials.sdJwtVc(
-            issuer, key, DerivedDocument(report.sha256, report.format.mediaType, report.size),
-            listOfNotNull(TravelDocumentFields.evidence(report, dump)), DerivedCredentials.disclosures(claims), vct = TravelDocumentFields.VCT,
-        )
+        val compact = DerivedCredentials.sdJwtVc(issuer, key, document, evidence, DerivedCredentials.disclosures(claims), vct = vct)
         cred.certify(compact.encodeToByteString())
         doc.edit { provisioned = true }
     }
@@ -296,6 +303,45 @@ class DerivedPresentationTest {
         // No claims asked: nothing selectively disclosable goes out, so only the wallet's own statement is there.
         assertTrue(cred["claims"]!!.jsonArray.none { it.jsonObject.str("name") == TravelDocumentFields.DOCUMENT_NUMBER }, cred.toString())
         assertEquals("HOLDER_DERIVED", cred.str("assurance"), cred.toString())
+    }
+
+    private suspend fun ApplicationTestBuilder.presentPreset(w: Wallet, id: String): JsonObject {
+        val s = session(buildJsonObject { put("dcql", preset(id)["dcql"]!!); put("responseMode", "direct_post"); putJsonArray("accept") { add("HOLDER_DERIVED") } })
+        val outcome = w.holder.respondDefault(w.holder.prepare(w.holder.resolveUri(link(s))))
+        assertTrue(outcome is PresentationOutcome.Posted, outcome.toString())
+        return result(s)["credentials"]!!.jsonArray.single().jsonObject
+    }
+
+    private fun claimsOf(cred: JsonObject) = cred["claims"]!!.jsonArray.associate { it.jsonObject.str("name") to it.jsonObject.str("value") }
+
+    @Test
+    fun theDocumentDerivedChoiceAsksForTheDocumentsTitleAndSigner() = testApplication {
+        val server = server()
+        serve(server)
+        val w = wallet(createClient { followRedirects = false }, server)
+        issue(w, DerivedCredentials.VCT, DerivedDocument("00".repeat(32), "application/pdf", 1000), emptyList(), listOf(
+            DerivedClaim(DerivedCredentials.CLAIM_TITLE, "在職證明書"), DerivedClaim(DerivedCredentials.CLAIM_FILE_NAME, "在職證明.pdf"),
+        ))
+        val claims = claimsOf(presentPreset(w, "document-derived"))
+        assertEquals("在職證明書", claims[DerivedCredentials.CLAIM_TITLE], claims.toString())
+        assertEquals(null, claims[DerivedCredentials.CLAIM_FILE_NAME], "a set it has comes first, so the file name stays back")
+    }
+
+    @Test
+    fun theIdentityBundleChoiceAsksForWhatTheBundleHas() = testApplication {
+        val server = server()
+        serve(server)
+        val w = wallet(createClient { followRedirects = false }, server)
+        issue(w, IdentityBundle.VCT, DerivedDocument("00".repeat(32), "application/json", 100), emptyList(), listOf(
+            DerivedClaim(IdentityBundle.NAME, "王小明"), DerivedClaim(IdentityBundle.BIRTH_DATE, "1990-01-15"),
+            DerivedClaim(IdentityBundle.HOUSEHOLD_ADDRESS, "臺北市大安區仁愛路四段1號"),
+        ))
+        val cred = presentPreset(w, "identity-bundle")
+        val claims = claimsOf(cred)
+        assertEquals("王小明", claims[IdentityBundle.NAME], cred.toString())
+        assertEquals("1990-01-15", claims[IdentityBundle.BIRTH_DATE])
+        assertEquals(null, claims[IdentityBundle.HOUSEHOLD_ADDRESS], "the address is not asked")
+        assertTrue(preset("identity-bundle")["holderDerived"]!!.jsonPrimitive.content.toBoolean())
     }
 
     private val household = """
