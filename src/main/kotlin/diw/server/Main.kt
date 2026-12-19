@@ -219,7 +219,7 @@ class Server(
     val jobs = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** The trust of the standard web verifier and its zkPassport checks: built-in anchors and verifier_anchors_file. */
-    private val verifierRegistry by lazy { VerifierTrust.registry(config.verifierAnchorsFile) }
+    internal val verifierRegistry by lazy { VerifierTrust.registry(config.verifierAnchorsFile) }
 
     /** Zero-knowledge checks of the web verifier (verifier_zk); zkPDF keeps the full CRS when this server also proves. */
     val verifierZk: VerifierZk? = if (!verifierZkEnabled) null else
@@ -295,12 +295,12 @@ class Server(
 
     /** The standard verifier (OpenID4VP 1.0 with DCQL, Digital Credentials API) beside the government wallet's dialect. */
     val standardVerifier: StandardVerifier? = verifierIdentity?.let { identity ->
-        // From the secret, else the file (made on first start); a platform without a disk gets a new one each start,
-        // which keeps the x509_san_dns client id but changes x509_hash.
+        // From the secret, else the signing identity the wallet already trusts (zktls), else the file (made on first
+        // start); a platform without a disk gets a new one each start, which keeps the x509_san_dns client id but
+        // changes x509_hash. Its root is the one /info offers, so a wallet that trusts this server trusts its requests.
         val file = File(config.verifierKeyDir ?: File(config.dataDir, "verifier"), "x509.pem")
-        val x509 = runBlocking {
-            config.verifierX509Pem?.let { SigningIdentity.parse(it) }
-                ?: if (config.signingGenerate || file.isFile) SigningIdentity.load(file, config.publicUrl, generate = true) else SigningIdentity.create(config.publicUrl)
+        val x509 = config.verifierX509Pem?.let { SigningIdentity.parse(it) } ?: signing ?: runBlocking {
+            if (config.signingGenerate || file.isFile) SigningIdentity.load(file, config.publicUrl, generate = true) else SigningIdentity.create(config.publicUrl)
         }
         StandardVerifier(config.publicUrl, config.verifier, x509, identity,
             VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf))
@@ -338,11 +338,17 @@ class Server(
      * The `diw_wallet_server` metadata: what a wallet otherwise reads from /info and confirms by hand, signed into the
      * federation so a trusted Trust Anchor vouches for the signing root and the web verifier DID.
      */
+    /**
+     * The root a wallet trusts for this server after the user compares its SHA-256: the zkTLS signing root, or without
+     * zktls the root of the standard web verifier's certificate, so the requests either one signs are trusted.
+     */
+    val trustRoot: SigningIdentity? get() = signing ?: standardVerifier?.x509
+
     fun serverMetadata(): JsonObject = buildJsonObject {
         put(Federation.SERVER_TYPE, buildJsonObject {
             put("public_url", config.publicUrl)
             putJsonArray("features") { config.features.sorted().forEach { add(JsonPrimitive(it)) } }
-            signing?.let { put("signing_root_sha256", it.rootSha256) }
+            trustRoot?.let { put("signing_root_sha256", it.rootSha256) }
             verifier?.let { put("verifier_did", it.did) }
             put("settings_sha256", config.settingsDigest())
         })
@@ -427,7 +433,7 @@ fun Application.module(server: Server) {
                 // The web verifier's DID, for registering it or recognising it on the holder's consent screen.
                 server.verifier?.let { put("verifierDid", it.did) }
                 // The root the wallet trusts after the user compares its SHA-256 (DESIGN 3.4).
-                server.signing?.let { id ->
+                server.trustRoot?.let { id ->
                     put("signing", buildJsonObject {
                         put("subject", id.root.subject.name)
                         put("rootSha256", id.rootSha256)

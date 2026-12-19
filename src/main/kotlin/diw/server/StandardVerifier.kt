@@ -1,6 +1,12 @@
 package diw.server
 
 import diw.wallet.core.did.DidKeys
+import diw.wallet.core.document.derived.TravelDocumentFields
+import diw.wallet.core.document.derived.DerivedCredentials
+import diw.wallet.core.profile.bonds.DerivedRule
+import diw.wallet.core.profile.bonds.HolderDerivedType
+import diw.wallet.core.profile.bonds.HolderDerivedTypes
+import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.status.RiskLevel
 import diw.wallet.core.util.DiwJson
 import diw.wallet.core.util.str
@@ -42,12 +48,21 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-/** Signs with a Multipaz key: x5c with the leaf certificate for X.509 keys, the given header otherwise. */
+/**
+ * Signs with a Multipaz key: x5c with the certificate chain up to (not including) the self-signed root for X.509 keys,
+ * so a wallet that trusts the root can build the path; the given header otherwise.
+ */
 class KeyJwsSigner(private val key: AsymmetricKey, override val clientId: String, header: Map<String, JsonElement>) : JwsSigner {
     override val alg: String = "ES256"
     override val keyHeader: Map<String, JsonElement> = header
     override val certificateChain: List<ByteArray> =
-        (key as? AsymmetricKey.X509Certified)?.certChain?.certificates?.take(1)?.map { it.encoded.toByteArray() }.orEmpty()
+        (key as? AsymmetricKey.X509Certified)?.certChain?.certificates?.let { sendable(it) }?.map { it.encoded.toByteArray() }.orEmpty()
+
+    companion object {
+        /** [chain] without a self-signed root (the leaf always stays): what an x5c header carries. */
+        fun sendable(chain: List<org.multipaz.crypto.X509Cert>): List<org.multipaz.crypto.X509Cert> =
+            chain.filterIndexed { i, c -> i == 0 || !TrustRegistry.isRoot(c) }
+    }
     override suspend fun sign(input: ByteArray): ByteArray = key.sign(input).toCoseEncoded()
 }
 
@@ -113,7 +128,19 @@ data class VerifierPreset(
     val dcql: JsonObject? = null,
     /** The page asks for the W3C type and writes it into meta.type_values. */
     val typeInput: Boolean = false,
+    /** A Bonds holder-derived question the page asks the parameters of (sent as bonds_rule). */
+    val bonds: BondsQuestion? = null,
 )
+
+/**
+ * A Bonds holder-derived question: the rule the wallet answers from a MyData document it keeps, the parameters the
+ * page asks for, and the claims of [type] to request; a claim with [BondsClaim.needs] is asked only with that parameter.
+ */
+data class BondsQuestion(val type: HolderDerivedType, val rule: String, val params: List<BondsParam>, val claims: List<BondsClaim>)
+
+data class BondsParam(val name: String, val label: String, val placeholder: String, val required: Boolean = true)
+
+data class BondsClaim(val claim: String, val needs: String? = null)
 
 /** The credentials this wallet holds, as the page offers them (docs/DESIGN.md 3.6). */
 object VerifierPresets {
@@ -123,8 +150,12 @@ object VerifierPresets {
     private const val PHOTO_ID = "org.iso.23220.photoid.1"
     private const val PHOTO_NS = "org.iso.23220.1"
     private const val PHOTO_DG = "org.iso.23220.datagroups.1"
-    const val DOCUMENT_DERIVED_VCT = "urn:diw-wallet:vct:document-derived:1"
-    const val TRAVEL_DERIVED_VCT = "urn:diw-wallet:vct:travel-document-derived:1"
+    const val DOCUMENT_DERIVED_VCT = DerivedCredentials.VCT
+    const val TRAVEL_DERIVED_VCT = TravelDocumentFields.VCT
+    private const val BONDS = "Bonds 文件衍生（MyData）"
+
+    private fun bonds(type: HolderDerivedType, rule: String, params: List<BondsParam>, claims: List<BondsClaim>) =
+        BondsQuestion(type, rule, params, claims)
 
     private fun mdoc(docType: String, elements: Map<String, List<String>>) = dcql(buildJsonObject {
         put("id", "q0"); put("format", "mso_mdoc")
@@ -138,6 +169,22 @@ object VerifierPresets {
         put("id", "q0"); put("format", "dc+sd-jwt")
         putJsonObject("meta") { putJsonArray("vct_values") { add(vct) } }
         claims?.let { c -> putJsonArray("claims") { c.forEach { addJsonObject { putJsonArray("path") { add(it) } } } } }
+    })
+
+    /**
+     * The passport-derived credential with the chip files, so passive authentication is redone here: every zone
+     * claim, the photo and DG2 when the credential has them (the first claim set), else the claims every travel
+     * document has (permit cards state no nationality, some chips hold no photo).
+     */
+    private fun travel() = dcql(buildJsonObject {
+        put("id", "q0"); put("format", "dc+sd-jwt")
+        putJsonObject("meta") { putJsonArray("vct_values") { add(TRAVEL_DERIVED_VCT) } }
+        val all = with(TravelDocumentFields) {
+            listOf(DOCUMENT_CODE, ISSUING_STATE, SURNAME, GIVEN_NAMES, DOCUMENT_NUMBER, NATIONALITY, BIRTH_DATE, SEX, EXPIRY_DATE, PICTURE, CLAIM_DG1, CLAIM_DG2, CLAIM_SOD)
+        }
+        val core = with(TravelDocumentFields) { listOf(DOCUMENT_CODE, ISSUING_STATE, DOCUMENT_NUMBER, BIRTH_DATE, EXPIRY_DATE, CLAIM_DG1, CLAIM_SOD) }
+        putJsonArray("claims") { all.forEach { c -> addJsonObject { put("id", c); putJsonArray("path") { add(c) } } } }
+        putJsonArray("claim_sets") { add(buildJsonArray { all.forEach { add(it) } }); add(buildJsonArray { core.forEach { add(it) } }) }
     })
 
     private fun w3c(format: String) = dcql(buildJsonObject {
@@ -161,8 +208,23 @@ object VerifierPresets {
         VerifierPreset("photo-id", "電子護照與 Photo ID", "Photo ID（ISO 23220）", "持卡人以電子護照建立的 Photo ID，附晶片檔案以重做被動驗證", "dcql",
             mdoc(PHOTO_ID, mapOf(PHOTO_NS to listOf("family_name", "given_name", "birth_date", "portrait", "nationality", "issuing_country", "document_number", "expiry_date"),
                 PHOTO_DG to listOf("dg1", "dg2", "sod")))),
-        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附晶片證據", "dcql", sdJwt(TRAVEL_DERIVED_VCT, null)),
+        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel()),
         VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由機關簽章文件衍生，可附 zkPDF 證明與時戳", "dcql", sdJwt(DOCUMENT_DERIVED_VCT, null)),
+        VerifierPreset("bonds-household", BONDS, "戶籍：設籍縣市與設籍月數", "持有人從 MyData 下載的現戶全戶戶籍資料，錢包當場回答是否設籍於指定縣市（可加設籍滿幾個月），不揭露地址、身分證號與家人", "dcql",
+            sdJwt(HolderDerivedTypes.household.vct, listOf("registered_in_city")),
+            bonds = bonds(HolderDerivedTypes.household, DerivedRule.HOUSEHOLD,
+                listOf(BondsParam("city", "設籍縣市", "例如 臺北市"), BondsParam("min_months", "設籍滿幾個月（選填）", "例如 6", required = false)),
+                listOf(BondsClaim("registered_in_city"), BondsClaim("registered_at_least_months", needs = "min_months")))),
+        VerifierPreset("bonds-income", BONDS, "所得：是否在門檻內", "持有人從 MyData 下載的個人所得資料，錢包當場回答指定年度的所得是否不超過門檻，不揭露金額", "dcql",
+            sdJwt(HolderDerivedTypes.income.vct, listOf("tax_year", "income_within_ceiling")),
+            bonds = bonds(HolderDerivedTypes.income, DerivedRule.INCOME,
+                listOf(BondsParam("tax_year", "所得年度（西元）", "例如 2025"), BondsParam("ceiling_twd", "所得門檻（新臺幣元）", "例如 600000")),
+                listOf(BondsClaim("tax_year"), BondsClaim("income_within_ceiling")))),
+        VerifierPreset("bonds-insurance", BONDS, "勞保：指定日期是否在保", "持有人從 MyData 下載的被保險人投保資料，錢包當場回答指定日期是否有勞保，不揭露投保單位與薪資", "dcql",
+            sdJwt(HolderDerivedTypes.laborInsurance.vct, listOf("on_date", "insured_on_date")),
+            bonds = bonds(HolderDerivedTypes.laborInsurance, DerivedRule.INSURANCE,
+                listOf(BondsParam("on_date", "查詢日期", "例如 2026-12-01")),
+                listOf(BondsClaim("on_date"), BondsClaim("insured_on_date")))),
         VerifierPreset("w3c-jwt", "W3C 可驗證憑證", "W3C VC（JWT，jwt_vc_json）", "VCDM 1.1 與 2.0 的 JWT 憑證，含 SD-JWT 包裝的 W3C 憑證；Microsoft Verified ID 卡片也是此格式", "dcql", w3c("jwt_vc_json"), typeInput = true),
         VerifierPreset("w3c-ldp", "W3C 可驗證憑證", "W3C VC（JSON-LD，Data Integrity）", "ldp_vc：ECDSA、EdDSA 與 bbs-2023（選擇性揭露、假名）", "dcql", w3c("ldp_vc"), typeInput = true),
         VerifierPreset("twdiw", "台灣數位憑證皮夾", "數位憑證皮夾卡片（官方方言）", "以官方查驗端的方言請求，填卡片類型代碼與欄位。因數發部系統更新未公開實作細節，數發部提供的憑證及驗證目前不支援，有需求請使用官方 App", "twdiw"),
@@ -182,6 +244,13 @@ object VerifierPresets {
                 put("id", p.id); put("group", p.group); put("title", p.title); put("detail", p.detail); put("kind", p.kind)
                 p.dcql?.let { put("dcql", it) }
                 if (p.typeInput) put("typeInput", true)
+                p.bonds?.let { b ->
+                    putJsonObject("bonds") {
+                        put("rule", b.rule)
+                        putJsonArray("params") { b.params.forEach { addJsonObject { put("name", it.name); put("label", it.label); put("placeholder", it.placeholder); put("required", it.required) } } }
+                        putJsonArray("claims") { b.claims.forEach { addJsonObject { put("claim", it.claim); it.needs?.let { n -> put("needs", n) } } } }
+                    }
+                }
             }
         }
     }
@@ -198,6 +267,8 @@ data class StandardAsk(
     val clientIdPrefix: String,
     /** direct_post.jwt (encrypted) or direct_post. */
     val responseMode: String,
+    /** The question of a Bonds holder-derived request, sent as bonds_rule beside the DCQL query. */
+    val bondsRule: DerivedRule? = null,
 ) {
     val formats: Set<String> get() = (dcql["credentials"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("format") }.toSet()
 
@@ -218,7 +289,13 @@ data class StandardAsk(
                 require(ID.matches(q.str("id").orEmpty())) { "Query ids are letters, digits, _ and -" }
                 require(q.str("format") in FORMATS) { "Unsupported format ${q.str("format")}" }
                 if (q.str("format") == "mso_mdoc") require(q["meta"].let { it is JsonObject && it.str("doctype_value") != null }) { "An mdoc query needs meta.doctype_value" }
+                if (q.str("format") == "dc+sd-jwt" || q.str("format") == "vc+sd-jwt") {
+                    require((q["meta"] as? JsonObject)?.get("vct_values").let { v -> v is JsonArray && v.isNotEmpty() && v.all { it is JsonPrimitive && it.isString } }) {
+                        "An SD-JWT VC query needs meta.vct_values"
+                    }
+                }
             }
+            val bondsRule = bondsRule(body, credentials)
             // Omitted means the default policy; an explicit list must name at least one level, or nothing could pass.
             val accepted = (body["accept"] as? JsonArray)?.mapNotNull { e -> AssuranceLevel.entries.firstOrNull { it.name == (e as? JsonPrimitive)?.content } }?.toSet()
                 ?.also { require(it.isNotEmpty()) { "Accept at least one assurance level" } } ?: VerificationPolicy.DEFAULT
@@ -227,7 +304,31 @@ data class StandardAsk(
             val mode = if (body.str("responseMode") == "direct_post") "direct_post" else "direct_post.jwt"
             val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
             StandardAsk(dcql, clean(body.str("title"), 60) ?: "證件查驗", clean(body.str("purpose"), 100) ?: "身分查驗",
-                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode)
+                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode, bondsRule)
+        }
+
+        /**
+         * The bonds_rule of a request for a Bonds holder-derived credential: it must be a question this wallet answers,
+         * with exactly its parameters, asked beside a single dc+sd-jwt query of a type that answers it. A Bonds type
+         * without a question, or a question beside anything else, is refused.
+         */
+        private fun bondsRule(body: JsonObject, credentials: List<JsonObject>): DerivedRule? {
+            val types = credentials.map { q -> ((q["meta"] as? JsonObject)?.get("vct_values") as? JsonArray).orEmpty().mapNotNull { HolderDerivedTypes.byVct((it as? JsonPrimitive)?.content) } }
+            val raw = body["bondsRule"]
+            if (raw == null || raw is kotlinx.serialization.json.JsonNull) {
+                require(types.all { it.isEmpty() }) { "A Bonds holder-derived credential is requested with its question (bondsRule)" }
+                return null
+            }
+            val rule = DerivedRule.parse(raw) ?: throw IllegalArgumentException("bondsRule is {\"id\", \"params\"} with string parameters")
+            rule.problem()?.let { throw IllegalArgumentException(it) }
+            require(credentials.size == 1 && credentials.single().str("format") == "dc+sd-jwt") { "A Bonds question goes with exactly one dc+sd-jwt query" }
+            val type = types.single().singleOrNull() ?: throw IllegalArgumentException("A Bonds question needs the vct of a Bonds MyData type")
+            require(rule.id in type.rules) { "${type.title} does not answer ${rule.id}" }
+            val asked = (credentials.single()["claims"] as? JsonArray).orEmpty().mapNotNull { c ->
+                ((c as? JsonObject)?.get("path") as? JsonArray)?.singleOrNull()?.let { (it as? JsonPrimitive)?.content }
+            }
+            require(asked.isNotEmpty() && asked.all { it in type.claims }) { "Ask for claims of ${type.title}: ${type.claims.joinToString()}" }
+            return rule
         }
     }
 }
@@ -287,7 +388,7 @@ class StandardVerifier(
         else -> KeyJwsSigner(x509.key, "x509_san_dns:$host", x5c())
     }
 
-    private fun x5c(): Map<String, JsonElement> = mapOf("x5c" to buildJsonArray { add(x509.chain.first().encoded.toByteArray().toBase64()) })
+    private fun x5c(): Map<String, JsonElement> = mapOf("x5c" to buildJsonArray { KeyJwsSigner.sendable(x509.chain).forEach { add(it.encoded.toByteArray().toBase64()) } })
 
     /** Creates a link session (signed request by reference) or, with [dcApi], a Digital Credentials API session. */
     suspend fun create(ask: StandardAsk, address: String, dcApi: Boolean): Created {
@@ -313,6 +414,8 @@ class StandardVerifier(
         val id = token(16)
         val signer = signer(ask.clientIdPrefix)
         val session = if (dcApi) {
+            // The Digital Credentials API requests carry no bonds_rule: a Bonds question goes by link or QR code.
+            require(ask.bondsRule == null) { "Bonds 文件衍生的問題請用 QR Code 或連結出示，瀏覽器數位憑證 API 不帶問題" }
             val request = DcApiRequests.build(DcApiRequests.PROTOCOLS, ask.dcql, origin, signer, x509.key)
             Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, true, request.session, null, request.requests, emptyList())
         } else {
@@ -328,15 +431,16 @@ class StandardVerifier(
                 responseUri = responseUri,
                 state = state,
                 encryptionKey = encKey,
-                extra = mapOf(
-                    "iat" to JsonPrimitive(now.epochSeconds),
-                    "exp" to JsonPrimitive((now + TwdiwVerifier.LIFETIME).epochSeconds),
-                ),
+                extra = buildMap {
+                    put("iat", JsonPrimitive(now.epochSeconds))
+                    put("exp", JsonPrimitive((now + TwdiwVerifier.LIFETIME).epochSeconds))
+                    ask.bondsRule?.let { put(BONDS_RULE, it.toJson()) }
+                },
             )
             val jws = RequestObjectBuilder.sign(spec, signer)
             val requestUri = "$publicUrl/api/vp/request/$id"
             Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, false,
-                VerifierSession(nonce, signer.clientId, ask.responseMode, ask.dcql, responseUri, state, encKey), jws, null,
+                VerifierSession(nonce, signer.clientId, ask.responseMode, ask.dcql, responseUri, state, encKey, bondsRule = ask.bondsRule?.toJson()), jws, null,
                 WalletLinks.standard(signer.clientId, requestUri, ask.formats))
         }
         synchronized(sessions) { sessions[id] = session }
@@ -354,8 +458,7 @@ class StandardVerifier(
     /** The holder's direct_post. Returns the error to answer with, or null when the response was taken. */
     suspend fun respond(id: String, form: Map<String, String>): String? {
         val s = sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt } ?: return "Unknown or expired request"
-        val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }
-            .getOrElse { PresentationVerification(emptyList(), "invalid_response", "response could not be verified") }
+        val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }.getOrElse { unverifiable(it) }
         return store(s, verification)
     }
 
@@ -363,10 +466,19 @@ class StandardVerifier(
     suspend fun respondDcApi(s: Session, response: JsonObject): Result<JsonObject> {
         if (!s.dcApi || Clock.System.now() > s.expiresAt) return Result.failure(IllegalStateException("Unknown or expired request"))
         if (!DcApiRequests.known(response)) return Result.failure(IllegalArgumentException("Unsupported protocol"))
-        val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }
-            .getOrElse { PresentationVerification(emptyList(), "invalid_response", "response could not be verified") }
+        val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }.getOrElse { unverifiable(it) }
         store(s, verification, response.str("protocol"))?.let { return Result.failure(IllegalStateException(it)) }
         return Result.success(s.result!!)
+    }
+
+    /**
+     * A response the checks could not finish on: the exception's type and where it happened go to the log for the
+     * operator (never its message, which may quote disclosed values), and the holder reads which kind of failure it was.
+     */
+    private fun unverifiable(e: Throwable): PresentationVerification {
+        val at = e.stackTrace.firstOrNull { it.className.startsWith("diw.") }?.let { " at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }.orEmpty()
+        log.warn("Standard verifier: response check failed with ${e::class.qualifiedName}$at")
+        return PresentationVerification(emptyList(), "invalid_response", "response could not be verified (${e::class.simpleName})")
     }
 
     private fun store(s: Session, v: PresentationVerification, protocol: String? = null): String? {
@@ -434,6 +546,8 @@ class StandardVerifier(
 
     companion object {
         const val MAX_VALUE = 600
+        const val BONDS_RULE = "bonds_rule"
+        private val log = org.slf4j.LoggerFactory.getLogger(StandardVerifier::class.java)
         const val DCQL_MAX_BYTES = 16 shl 10
 
         fun parseJson(text: String): JsonObject? = runCatching { DiwJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
