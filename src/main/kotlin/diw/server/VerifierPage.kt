@@ -140,7 +140,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     const val SCRIPT = """(function(){
 'use strict';
 var $ = function(id){return document.getElementById(id);};
-var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null;
+var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null, attempts = 0;
 var zkWeb = false, zkReleases = [], last = null, zkWorkers = [];
 var ZK_DIRS = {'bb-6.0.0':'bb6','bb-5.0.0':'bb5'};
 var ZKP_STATES = {connecting:'正在連線 zkPassport 的轉送伺服器…',waiting:'',scanned:'持有人已掃描，等待讀取護照晶片…',generating:'持有人的手機正在產生證明…',receiving:'正在接收證明',verifying:'伺服器正在驗證證明…'};
@@ -200,22 +200,28 @@ function standardBody(mode){
 function fail(e){ var err = $('askError'); err.textContent = '無法建立查驗：' + e.message; err.hidden = false; show('ask'); }
 $('start').addEventListener('click',function(){
   $('askError').hidden = true;
-  var req;
+  // Each attempt keeps its own API namespace; an answer to an attempt that a newer one or a cancellation replaced is
+  // ignored, so it can neither take over the page nor be polled under another API.
+  var mine = ++attempts, ns, req;
   try {
-    if (current.kind === 'dcql') { api = '/api/vp'; req = post('/api/vp/sessions', standardBody('link')); }
-    else if (current.kind === 'zkpassport') { api = '/api/zkpassport'; req = post('/api/zkpassport/sessions', zkpBody()); }
+    if (current.kind === 'dcql') { ns = '/api/vp'; req = post(ns + '/sessions', standardBody('link')); }
+    else if (current.kind === 'zkpassport') { ns = '/api/zkpassport'; req = post(ns + '/sessions', zkpBody()); }
     else {
-      api = '/api/oidvp';
+      ns = '/api/oidvp';
       var body = {kind: current.kind, fields: list($('fields').value), purpose: $('purpose').value};
       if (current.kind === 'twdiw') { body.cardType = $('cardType').value.trim(); body.cardName = $('cardName').value.trim(); }
-      req = post('/api/oidvp/sessions', body);
+      req = post(ns + '/sessions', body);
     }
   } catch (e) { return fail(e); }
   req.then(function(j){
-    session = j;
+    if (mine !== attempts) {
+      if (ns === '/api/zkpassport') fetch(ns + '/sessions/' + j.sessionId + '/cancel?token=' + encodeURIComponent(j.token), {method:'POST'}).catch(function(){});
+      return;
+    }
+    api = ns; session = j;
     if (j.links) waitLinks(); else { $('qrTabs').textContent = ''; $('links').textContent = ''; $('qr').hidden = true; progress(ZKP_STATES.connecting); show('wait'); }
     poll();
-  }).catch(fail);
+  }).catch(function(e){ if (mine === attempts) fail(e); });
 });
 function zkpBody(){
   var age = $('zkpAge').value.trim();
@@ -275,7 +281,7 @@ $('dcapi').addEventListener('click',function(){
   $('askError').hidden = true;
   var body;
   try { body = standardBody('dcapi'); } catch (e) { return fail(e); }
-  api = '/api/vp'; session = null;
+  attempts++; api = '/api/vp'; session = null;
   if (dcAttempt) dcAttempt.abort();
   // Each attempt keeps its own session and abort signal, so a cancelled one can neither answer nor end a newer one.
   var attempt = new AbortController(), mine = null;
@@ -438,7 +444,7 @@ $('zkRun').addEventListener('click', function(){
 });
 $('cancel').addEventListener('click',function(){
   if (session && api === '/api/zkpassport') fetch('/api/zkpassport/sessions/' + session.sessionId + '/cancel?token=' + encodeURIComponent(session.token), {method:'POST'}).catch(function(){});
-  session = null; clearTimeout(timer); progress(''); show('ask');
+  attempts++; session = null; clearTimeout(timer); progress(''); show('ask');
 });
 $('dcCancel').addEventListener('click',function(){ if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; } session = null; show('ask'); });
 $('again').addEventListener('click',function(){ last = null; zkReset(); show('ask'); });
