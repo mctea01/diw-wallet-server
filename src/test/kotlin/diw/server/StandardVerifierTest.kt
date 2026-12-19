@@ -159,7 +159,7 @@ class StandardVerifierTest {
         val presets = client.json("/api/vp/presets")
         assertTrue(presets["standard"]!!.jsonPrimitive.content.toBoolean())
         val ids = presets["presets"]!!.jsonArray.map { it.jsonObject.str("id") }
-        listOf("eudi-pid-sdjwt", "eudi-pid-mdoc", "mdl-identity", "photo-id", "travel-derived", "document-derived", "w3c-jwt", "w3c-ldp", "twdiw", "moica")
+        listOf("eudi-pid-sdjwt", "eudi-pid-mdoc", "mdl-identity", "photo-id", "travel-derived", "document-derived", "identity-bundle", "bonds-household", "bonds-income", "bonds-insurance", "w3c-jwt", "w3c-ldp", "twdiw", "moica")
             .forEach { assertTrue(it in ids, "$it is offered") }
     }
 

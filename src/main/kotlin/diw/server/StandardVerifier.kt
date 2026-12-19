@@ -1,6 +1,7 @@
 package diw.server
 
 import diw.wallet.core.did.DidKeys
+import diw.wallet.core.document.derived.IdentityBundle
 import diw.wallet.core.document.derived.TravelDocumentFields
 import diw.wallet.core.document.derived.DerivedCredentials
 import diw.wallet.core.profile.bonds.DerivedRule
@@ -210,6 +211,8 @@ object VerifierPresets {
                 PHOTO_DG to listOf("dg1", "dg2", "sod")))),
         VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel()),
         VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由機關簽章文件衍生，可附 zkPDF 證明與時戳", "dcql", sdJwt(DOCUMENT_DERIVED_VCT, null)),
+        VerifierPreset("identity-bundle", "彙整身分憑證", "彙整身分憑證（SD-JWT VC）", "本錢包以持有人的個人資訊為基礎，彙整已有憑證、已簽署與未簽署檔案的身分欄位，證據逐欄列出來源與信任等級；持有人在同意畫面選擇揭露的欄位", "dcql",
+            sdJwt(IdentityBundle.VCT, null)),
         VerifierPreset("bonds-household", BONDS, "戶籍：設籍縣市與設籍月數", "持有人從 MyData 下載的現戶全戶戶籍資料，錢包當場回答是否設籍於指定縣市（可加設籍滿幾個月），不揭露地址、身分證號與家人", "dcql",
             sdJwt(HolderDerivedTypes.household.vct, listOf("registered_in_city")),
             bonds = bonds(HolderDerivedTypes.household, DerivedRule.HOUSEHOLD,
