@@ -102,21 +102,45 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 ### 3.6 網頁查驗端（`verifier`）
 
-查驗方在 `/verify` 輸入卡片類型代碼與要揭露的欄位，頁面顯示 QR Code，持卡人以皮夾掃描出示，頁面輪詢後顯示結果。也可只用 API。
+查驗方在 `/verify` 選擇要查驗的證件（錢包支援的每一種：歐盟 PID 的 SD-JWT VC 與 mdoc、ISO 18013-5 行動駕照、ISO 23220 Photo ID、護照與文件衍生憑證、W3C VC 的 JWT 與 Data Integrity、數位憑證皮夾卡片、自然人憑證自發卡，或自訂 DCQL），頁面提供三種出示方式，不只單一入口：
+
+1. **QR Code**：持卡人以任何支援的皮夾掃描（跨裝置）。
+2. **在這台裝置開啟**：直接開啟本錢包（Android intent 指定 `diw.wallet.app`）、證件的官方 App（數位憑證皮夾 `modadigitalwallet://`，Android 可指定 `tw.gov.moda.diw` 只開官方 App）或其他標準皮夾（`openid4vp://`；mdoc 與 SD-JWT 另提供 `haip-vp://`、`eudi-openid4vp://`，只有 mdoc 時加 `mdoc-openid4vp://`）。
+3. **瀏覽器數位憑證 API**（W3C Digital Credentials API，`navigator.credentials.get`）：同一個請求同時提供 `openid4vp-v1-signed`、`openid4vp-v1-unsigned` 與只含 mdoc 查詢時的 `org-iso-mdoc`（ISO/IEC 18013-7 附錄 C），由作業系統的選單挑皮夾；回應綁定頁面的 origin。W3C 格式不在系統選單出現，頁面只對 mdoc 與 SD-JWT VC 開放這個方式。
+
+標準查驗（OpenID4VP 1.0 與 DCQL）：
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/api/oidvp/sessions` | 建立查驗（`kind` 為 `twdiw` 或 `moica`、`cardType`、`fields`、`purpose`），回傳 `modadigitalwallet://` 與 `openid4vp://` 連結與輪詢權杖；設定存取碼時需 `Authorization: Bearer` |
+| GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本 |
+| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
+| GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
+| POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
+| POST | `/api/vp/sessions/{id}/dcapi?token=` | 頁面轉交數位憑證 API 的回應（`{"protocol","data"}`），回傳結果 |
+| GET | `/api/vp/sessions/{id}?token=` | 狀態與結果 |
+| GET | `/api/vp/sessions/{id}/qr.svg?token=&link=` | 指定連結的 QR Code |
+
+- 協定與檢查都在錢包 core（`PresentationVerifier`、`DcApiRequests`、`RequestObjectBuilder`），服務端不另外實作：mdoc 的發證者簽章、裝置簽章與 SessionTranscript；SD-JWT VC 的 KB-JWT、揭露與發證者信任；W3C JWT（jwt_vp 的持有者簽章、`aud`、`nonce`、持有者綁定，憑證的發證者簽章、類型、效期與要求的欄位）；Data Integrity 與 bbs-2023；衍生憑證的證據。結果依頁面選的保證層級（`VerificationPolicy`）與風險等級判定，逐張顯示信任層級、狀態與檢查項目。
+- 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明需原生程式庫，網頁查驗端不提供。
+- 查驗端身分：`x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名；來自 `verifier_x509_pem` 或 `verifier_key_dir/x509.pem`，格式同 `keygen` 產生的簽章金鑰），用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
+- `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
+
+數位憑證皮夾方言（`kind` 為 `twdiw` 或 `moica`）：
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| POST | `/api/oidvp/sessions` | 建立查驗（`kind`、`cardType`、`fields`、`purpose`），回傳 `modadigitalwallet://` 與 `openid4vp://` 連結、`links`（本錢包、官方 App、Android 指定官方 App、其他皮夾）與輪詢權杖 |
 | GET | `/api/oidvp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`），回覆後不再提供 |
 | POST | `/api/oidvp/response` | 皮夾的 `direct_post`（form），成功回 `{"code":"0"}` |
 | GET | `/api/oidvp/sessions/{id}?token=` | 狀態與結果 |
-| GET | `/api/oidvp/sessions/{id}/qr.svg?token=&scheme=` | QR Code |
+| GET | `/api/oidvp/sessions/{id}/qr.svg?token=&link=` | QR Code（舊參數 `scheme` 仍可用） |
 
-- 方言依官方查驗端（錢包 docs/research/twdiw.md 1.4、4.3 節）：裸 did:key 的 client_id、以參照傳遞的簽章請求物件、Presentation Exchange 以 `$.type` 指定卡片類型、`direct_post`、jwt_vp 內含卡片的 SD-JWT。自發卡沿用 Bonds 的 `vc+moica` 描述。
+- 方言依官方查驗端（錢包 docs/research/twdiw.md 1.4、4.3 節）：裸 did:key 的 client_id、以參照傳遞的簽章請求物件、Presentation Exchange 以 `$.type` 指定卡片類型、`direct_post`、jwt_vp 內含卡片的 SD-JWT。自發卡沿用 Bonds 的 `vc+moica` 描述。數發部系統更新後未公開實作細節，由數發部提供的憑證與驗證目前不支援，有需求仍需使用官方 App。
 - 檢查：持有者簽章與 `aud`、`nonce`；卡片的發卡者簽章、持有者綁定（`sub` 與 `cnf`）、效期、每個揭露都有發卡者承諾、卡片類型；發卡者需在 TWDIW 信任清單（T2 以上）才判定通過；有狀態清單時查詢撤銷狀態（逾時則註明未檢查）。自發卡以 MOICA 憑證鏈驗證，標示為持卡人自我聲明。
 - 只顯示要求的欄位；官方皮夾以子字串比對選欄位，可能多送，多送的欄位不顯示也不保存。
 - 查驗端身分：P-256 金鑰與其 did:key（jwk_jcs-pub），第一次啟動時產生在 `verifier_key_dir`（預設資料目錄下的 `verifier/`，權限 0600），之後沿用；`/info` 的 `verifierDid` 列出 DID。開源版官方皮夾查不到未註冊的 DID 時仍可繼續（推論新版也是如此，未實測）；要在同意畫面顯示機關名稱需向數位發展部註冊這個 DID。
-- 結果只存在記憶體，請求到期後再保留 5 分鐘供頁面讀取，不寫入 log。
+
+兩種查驗的結果都只存在記憶體，請求到期後再保留 5 分鐘供頁面讀取，揭露的值不寫入 log。
 
 ### 3.7 行動自然人憑證簽署（`twfido`）
 

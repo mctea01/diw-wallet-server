@@ -30,25 +30,40 @@ internal fun qrSvg(text: String): String {
         "<rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path fill=\"#000\" d=\"$d\"/></svg>"
 }
 
-fun Route.verifierRoutes(verifier: TwdiwVerifier, accessToken: String?) {
+/** The links of a TWDIW-dialect session (official wallet, this wallet, Bonds, other wallets). */
+internal fun TwdiwVerifier.links(s: TwdiwVerifier.Session): List<WalletLink> =
+    WalletLinks.twdiw(did, requestUri(s), s.ask.kind == VerifierAsk.Kind.MOICA)
+
+fun Route.verifierRoutes(verifier: TwdiwVerifier, standard: StandardVerifier?, accessToken: String?) {
     val tokenHash = accessToken?.let { MessageDigest.getInstance("SHA-256").digest(it.encodeToByteArray()) }
     fun headersOk(header: String?): Boolean {
         if (tokenHash == null) return true
         val given = header?.removePrefix("Bearer ")?.trim() ?: return false
         return MessageDigest.isEqual(tokenHash, MessageDigest.getInstance("SHA-256").digest(given.encodeToByteArray()))
     }
-    val csp = "default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    val csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    val html = ContentType.Text.Html.withParameter("charset", "utf-8")
 
     get("/verify") {
         call.response.header("Content-Security-Policy", csp)
         call.response.header("Referrer-Policy", "no-referrer")
-        call.respondText(VerifierPage.html(tokenHash != null), ContentType.Text.Html.withParameter("charset", "utf-8"))
+        // The page asks for the Digital Credentials API; browsers only offer it to a page allowed to use it.
+        call.response.header("Permissions-Policy", "digital-credentials-get=(self)")
+        call.respondText(VerifierPage.html(tokenHash != null, standard), html)
     }
     get("/verify/app.js") { call.respondText(VerifierPage.SCRIPT, ContentType.Text.JavaScript.withParameter("charset", "utf-8")) }
     get("/verify/privacy") {
         call.response.header("Content-Security-Policy", csp)
-        call.respondText(VerifierPage.PRIVACY, ContentType.Text.Html.withParameter("charset", "utf-8"))
+        call.respondText(VerifierPage.PRIVACY, html)
     }
+    get("/api/vp/presets") {
+        call.respondJson(buildJsonObject {
+            put("presets", VerifierPresets.json())
+            put("standard", standard != null)
+        })
+    }
+
+    // The government wallet's dialect (TWDIW cards, Bonds' self-issued card).
     post("/api/oidvp/sessions") {
         if (!headersOk(call.request.headers["Authorization"])) {
             return@post call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Access code required")
@@ -68,6 +83,7 @@ fun Route.verifierRoutes(verifier: TwdiwVerifier, accessToken: String?) {
                     put("clientId", verifier.did)
                     put("deepLink", verifier.deepLink(s, "modadigitalwallet"))
                     put("openid4vpLink", verifier.deepLink(s, "openid4vp"))
+                    put("links", WalletLinks.json(verifier.links(s)))
                     put("expiresAt", s.expiresAt.toEpochMilliseconds())
                 })
             }
@@ -103,8 +119,95 @@ fun Route.verifierRoutes(verifier: TwdiwVerifier, accessToken: String?) {
     get("/api/oidvp/sessions/{id}/qr.svg") {
         val s = verifier.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
             ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
-        val scheme = if (call.request.queryParameters["scheme"] == "openid4vp") "openid4vp" else "modadigitalwallet"
+        val link = call.request.queryParameters["link"]?.let { id -> verifier.links(s).firstOrNull { it.id == id }?.url }
+            ?: verifier.deepLink(s, if (call.request.queryParameters["scheme"] == "openid4vp") "openid4vp" else "modadigitalwallet")
         call.response.header("Cache-Control", "no-store")
-        call.respondText(qrSvg(verifier.deepLink(s, scheme)), ContentType.Image.SVG)
+        call.respondText(qrSvg(link), ContentType.Image.SVG)
+    }
+
+    if (standard != null) standardVerifierRoutes(standard, ::headersOk)
+}
+
+/** The standard verifier: OpenID4VP 1.0 links and QR codes, and the Digital Credentials API. */
+private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: (String?) -> Boolean) {
+    post("/api/vp/sessions") {
+        if (!headersOk(call.request.headers["Authorization"])) {
+            return@post call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Access code required")
+        }
+        val body = call.receiveLimited(StandardVerifier.DCQL_MAX_BYTES)?.let { StandardVerifier.parseJson(it) }
+            ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body up to 16 KB required")
+        val ask = StandardAsk.parse(body).getOrElse {
+            return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
+        }
+        val dcApi = body["mode"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } == "dcapi"
+        val created = runCatching { standard.create(ask, call.request.origin.remoteAddress, dcApi) }.getOrElse {
+            return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "The query cannot be requested: ${it.message}")
+        }
+        when (created) {
+            is StandardVerifier.Created.Refused -> call.respondError(HttpStatusCode.TooManyRequests, "busy", created.message)
+            is StandardVerifier.Created.Ok -> {
+                val s = created.session
+                call.respondJson(buildJsonObject {
+                    put("sessionId", s.id)
+                    put("token", s.token)
+                    put("clientId", s.verifierSession.clientId)
+                    put("expiresAt", s.expiresAt.toEpochMilliseconds())
+                    if (s.dcApi) {
+                        put("origin", standard.origin)
+                        put("dcApi", standard.dcApiOptions(s))
+                    } else {
+                        put("links", WalletLinks.json(s.links))
+                    }
+                })
+            }
+        }
+    }
+    get("/api/vp/request/{id}") {
+        val jws = standard.requestObject(call.parameters["id"].orEmpty())
+            ?: return@get call.respondText("Unknown or expired request", status = HttpStatusCode.NotFound)
+        call.respondText(jws, ContentType("application", "oauth-authz-req+jwt"))
+    }
+    post("/api/vp/response/{id}") {
+        val text = call.receiveLimited(4 shl 20)
+            ?: return@post call.respondError(HttpStatusCode.PayloadTooLarge, "invalid_request", "Response too large")
+        val form = parseQueryString(text).let { p -> p.names().associateWith { p[it].orEmpty() } }
+        when (val error = standard.respond(call.parameters["id"].orEmpty(), form)) {
+            null -> call.respondJson(buildJsonObject {})
+            else -> call.respondError(HttpStatusCode.BadRequest, "invalid_request", error)
+        }
+    }
+    post("/api/vp/sessions/{id}/dcapi") {
+        val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        val body = call.receiveLimited(4 shl 20)?.let { StandardVerifier.parseJson(it) }
+            ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
+        standard.respondDcApi(s, body).fold(
+            onSuccess = { call.respondJson(buildJsonObject { put("state", "done"); put("result", it) }) },
+            onFailure = { e ->
+                s.result?.let { call.respondJson(buildJsonObject { put("state", "done"); put("result", it) }) }
+                    ?: call.respondError(HttpStatusCode.BadRequest, "invalid_request", e.message ?: "Response refused")
+            },
+        )
+    }
+    get("/api/vp/sessions/{id}") {
+        val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        val result = s.result
+        call.respondJson(buildJsonObject {
+            put("state", when {
+                result != null -> "done"
+                Clock.System.now() > s.expiresAt -> "expired"
+                else -> "waiting"
+            })
+            result?.let { put("result", it) }
+        })
+    }
+    get("/api/vp/sessions/{id}/qr.svg") {
+        val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        val link = s.links.firstOrNull { it.id == call.request.queryParameters["link"] } ?: s.links.firstOrNull { it.id == "openid4vp" }
+            ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        call.response.header("Cache-Control", "no-store")
+        call.respondText(qrSvg(link.url), ContentType.Image.SVG)
     }
 }

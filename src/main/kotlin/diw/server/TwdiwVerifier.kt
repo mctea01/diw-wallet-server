@@ -204,8 +204,11 @@ class TwdiwVerifier(
     fun deepLink(s: Session, scheme: String): String {
         val enc = { v: String -> URLEncoder.encode(v, Charsets.UTF_8) }
         val base = if (scheme == "openid4vp") "openid4vp://authorize" else "modadigitalwallet://authorize"
-        return "$base?client_id=${enc(identity.did)}&request_uri=${enc("$publicUrl/api/oidvp/request/${s.id}")}"
+        return "$base?client_id=${enc(identity.did)}&request_uri=${enc(requestUri(s))}"
     }
+
+    /** Where the wallet fetches the session's signed request object. */
+    fun requestUri(s: Session): String = "$publicUrl/api/oidvp/request/${s.id}"
 
     /** The signed request object of an open session, or null when it is unknown, expired or already answered. */
     suspend fun requestObject(id: String): String? {

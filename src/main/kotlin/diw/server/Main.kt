@@ -251,15 +251,31 @@ class Server(
     val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (zkPassport == null || ultraHonk) &&
         (integrity == null || integrity.keyHash != null)
 
-    val verifier: TwdiwVerifier? = if (ServerConfig.FEATURE_VERIFIER !in config.features) null else TwdiwVerifier(
-        config.publicUrl, config.verifier, config.verifierName,
-        runBlocking {
-            config.verifierKeyPem?.let { TwdiwVerifier.Identity.parse(it) }
-                ?: TwdiwVerifier.Identity.load(config.verifierKeyDir ?: File(config.dataDir, "verifier"))
-        },
-        DidResolver(http), this.didTrust,
-        if (checkStatus) W3cStatusChecker(http, TrustRegistry(EphemeralStorage(), EnvironmentPolicy()), this.didTrust) else null,
-    )
+    private val verifierIdentity: TwdiwVerifier.Identity? = if (ServerConfig.FEATURE_VERIFIER !in config.features) null else runBlocking {
+        config.verifierKeyPem?.let { TwdiwVerifier.Identity.parse(it) }
+            ?: TwdiwVerifier.Identity.load(config.verifierKeyDir ?: File(config.dataDir, "verifier"))
+    }
+
+    val verifier: TwdiwVerifier? = verifierIdentity?.let { identity ->
+        TwdiwVerifier(
+            config.publicUrl, config.verifier, config.verifierName, identity,
+            DidResolver(http), this.didTrust,
+            if (checkStatus) W3cStatusChecker(http, TrustRegistry(EphemeralStorage(), EnvironmentPolicy()), this.didTrust) else null,
+        )
+    }
+
+    /** The standard verifier (OpenID4VP 1.0 with DCQL, Digital Credentials API) beside the government wallet's dialect. */
+    val standardVerifier: StandardVerifier? = verifierIdentity?.let { identity ->
+        // From the secret, else the file (made on first start); a platform without a disk gets a new one each start,
+        // which keeps the x509_san_dns client id but changes x509_hash.
+        val file = File(config.verifierKeyDir ?: File(config.dataDir, "verifier"), "x509.pem")
+        val x509 = runBlocking {
+            config.verifierX509Pem?.let { SigningIdentity.parse(it) }
+                ?: if (config.signingGenerate || file.isFile) SigningIdentity.load(file, config.publicUrl, generate = true) else SigningIdentity.create(config.publicUrl)
+        }
+        StandardVerifier(config.publicUrl, config.verifier, x509, identity,
+            VerifierTrust.presentationVerifier(http, this.didTrust, config.verifierAnchorsFile, checkStatus))
+    }
 
     /**
      * The `diw_wallet_server` metadata: what a wallet otherwise reads from /info and confirms by hand, signed into the
@@ -382,7 +398,7 @@ fun Application.module(server: Server) {
         }
         server.relay?.let { relayRoutes(it) }
         server.bondsAge?.let { bondsAgeRoutes(it, server.config.bondsAge) }
-        server.verifier?.let { verifierRoutes(it, server.config.verifierAccessToken) }
+        server.verifier?.let { verifierRoutes(it, server.standardVerifier, server.config.verifierAccessToken) }
         server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes) }
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }

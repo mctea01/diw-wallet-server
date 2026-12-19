@@ -85,6 +85,10 @@ data class ServerConfig(
     val signingKeyPem: String? = null,
     /** The web verifier's key (private then public PEM), from a platform secret; wins over [verifierKeyDir]. */
     val verifierKeyPem: String? = null,
+    /** The standard verifier's X.509 key and chain (private key then leaf and root), from a platform secret. */
+    val verifierX509Pem: String? = null,
+    /** Extra issuer roots (PEM) the standard verifier trusts. */
+    val verifierAnchorsFile: File? = null,
     /** The SP account for mobile citizen certificate signing (twfido): its service, its AES key and which service hosts. */
     val twFidoEnvironment: MobileMoicaEnvironment = MobileMoicaEnvironment.PRODUCTION,
     val twFidoServiceId: String? = null,
@@ -168,6 +172,8 @@ data class ServerConfig(
             "verifier_access_token" to secret(verifierAccessToken),
             "verifier_key_dir" to verifierKeyDir?.path,
             "verifier_key_pem" to secret(verifierKeyPem),
+            "verifier_x509_pem" to secret(verifierX509Pem),
+            "verifier_anchors_file" to verifierAnchorsFile?.path,
             "verifier_max_sessions" to verifier.maxSessions.toString(),
             "verifier_per_address" to verifier.perAddress.toString(),
             "bonds_age_max_sessions" to bondsAge.maxSessions.toString(),
@@ -462,6 +468,8 @@ data class ServerConfig(
                 // A PEM pasted on one line keeps its line breaks as \n.
                 signingKeyPem = str("signing_key_pem")?.replace("\\n", "\n"),
                 verifierKeyPem = str("verifier_key_pem")?.replace("\\n", "\n"),
+                verifierX509Pem = str("verifier_x509_pem")?.replace("\\n", "\n"),
+                verifierAnchorsFile = str("verifier_anchors_file")?.let { File(it) },
                 twFidoEnvironment = twFidoEnvironment,
                 twFidoServiceId = twFidoServiceId,
                 twFidoAesKey = twFidoAesKey,
