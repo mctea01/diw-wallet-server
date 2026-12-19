@@ -194,17 +194,21 @@ function w3cEdit(){
   $('dcql').value = JSON.stringify(q, null, 2);
 }
 ['w3cType','w3cClaims'].forEach(function(id){$(id).addEventListener('input', w3cEdit);});
+var holderBefore = null;
+function holderBox(){ return document.querySelector('input[name=accept][value=HOLDER_DERIVED]'); }
 function bondsForm(){
   var box = $('bondsParams'); box.textContent = '';
   $('bondsBox').hidden = !current.bonds;
-  if (!current.bonds) return;
+  // Leaving a Bonds question puts the holder-derived level back as it was before.
+  if (!current.bonds) { if (holderBefore !== null) { holderBox().checked = holderBefore; holderBefore = null; } return; }
+  if (holderBefore === null) holderBefore = holderBox().checked;
   current.bonds.params.forEach(function(p){
     var l = document.createElement('label'); l.htmlFor = 'bp_' + p.name; l.textContent = p.label; box.appendChild(l);
     var i = document.createElement('input'); i.type = 'text'; i.id = 'bp_' + p.name; i.maxLength = 40; i.placeholder = p.placeholder;
     i.addEventListener('input', bondsEdit); box.appendChild(i);
   });
   // The answer is the holder wallet's computation: only the holder-derived level can accept it.
-  document.querySelectorAll('input[name=accept]').forEach(function(c){ if (c.value === 'HOLDER_DERIVED') c.checked = true; });
+  holderBox().checked = true;
   bondsEdit();
 }
 function bondsValue(name){ var i = $('bp_' + name); return i ? i.value.trim() : ''; }

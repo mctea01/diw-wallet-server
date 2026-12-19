@@ -75,7 +75,7 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_VERIFIER_KEY_DIR=
 # The verifier key PEM inline (a platform secret); wins over the directory. Secret.
 # DIW_VERIFIER_KEY_PEM=
-# The standard (OpenID4VP 1.0, DC API) verifier's key and certificate chain inline (a platform secret, from diw-server keygen <file> <public_url>, the same form as signing_key_pem); defaults to verifier_key_dir/x509.pem, made on first start (a new key each start when signing_generate is false). Secret.
+# The standard (OpenID4VP 1.0, DC API) verifier's key and certificate chain inline (a platform secret, from diw-server keygen <file> <public_url>, the same form as signing_key_pem); defaults to the zkTLS signing key when zktls is on (the root a wallet already trusts), else verifier_key_dir/x509.pem, made on first start (a new key each start when signing_generate is false), whose root /info then offers. Secret.
 # DIW_VERIFIER_X509_PEM=
 # PEM file of extra issuer roots (IACA, issuer CA) the standard verifier trusts, e.g. a test PID issuer.
 # DIW_VERIFIER_ANCHORS_FILE=
