@@ -36,7 +36,35 @@ chmod 600 server.conf                       # 含金鑰或權杖時
 - 同名的環境變數會覆寫設定檔。設定檔中的未知鍵會讓服務拒絕啟動，打錯字不會被默默忽略。
 - `diw-server config` 印出實際生效的設定（金鑰與權杖只顯示 `<set>`）與設定摘要；`/info` 的 `settingsSha256` 是同一個摘要，不含部署相關的鍵與秘密。把同一份設定部署到不同平台後，摘要相同就代表設定完全一致。
 
-從舊版升級：舊的 `/etc/diw-server/server.conf`（小寫 `key=value`）照樣可讀。compose 不再從 `.env` 讀服務設定，請把設定移到 `server.conf`：`DIW_DOMAIN=diw.example.org` 改為 `DIW_PUBLIC_URL=https://diw.example.org`，其他鍵照抄（`DIW_` 前綴、大寫）；`.env` 只剩映像版本與記憶體上限。Cloud Run 與 Cloudflare 原本分開的環境變數與 secret，改為整份 `server.conf` 一個 secret。
+### 升級後的設定檔
+
+服務端加入新功能時，舊的 `server.conf` 照樣可以啟動（新設定都有預設值），不必重新設定。`diw-server config-upgrade` 把舊檔改寫成新版範本的版面：
+
+- 原本設定的值一字不改（含引號），移到該鍵目前的說明下面；小寫 `key=value` 與 `export` 開頭的行改成 `DIW_<鍵>=值`；改名的鍵自動換成新名稱。
+- 舊檔沒有提到的設定（新功能）以註解列出並附說明與預設值，和範本一樣；要用時拿掉行首的 `#` 再填值。
+- 自己寫的註解保留在它原本所在的那個鍵上方；範本自己的檔頭、分組標題與說明換成新版的。註解掉的值（例如暫時停用的金鑰）如果和範本不同也會保留。
+- 這一版不讀的鍵（打錯字或已移除）改成註解，放到檔案最後的「Not read by this version」一節，不會被刪掉。
+- 舊檔複製成同一目錄的 `server.conf.<時間>.bak`（權限相同），確認後可刪除；檔案原地改寫，擁有者與權限不變。改寫後再執行一次不會再有變化。
+
+各部署方式：
+
+- systemd：新版的服務檔在每次啟動前執行 `config-upgrade --auto`，升級後 `systemctl restart diw-server` 即可。舊的服務檔沒有這一行時，重新複製 `deploy/systemd/diw-server.service` 並 `systemctl daemon-reload`，或手動執行 `sudo /opt/diw-server/bin/diw-server config-upgrade /etc/diw-server/server.conf`；服務本身沒有寫入 `/etc` 的權限，只會在紀錄中提醒。
+- compose：服務是以環境變數收到設定，看不到檔案。更新映像後在專案目錄執行一次：
+  ```sh
+  docker compose pull
+  docker compose run --rm --no-deps --user "$(id -u)" -v "$PWD:/conf" server config-upgrade /conf/server.conf
+  docker compose up -d
+  ```
+- Cloud Run、Cloudflare：設定在 secret 裡，以標準輸入輸出轉換本機那一份後重新上傳：
+  ```sh
+  docker run --rm -i ghcr.io/mctea01/diw-wallet-server:latest config-upgrade - < server.conf > server.new.conf
+  ```
+  確認 `server.new.conf` 後改名為 `server.conf`，再依第 5、6 節更新 secret（`gcloud secrets versions add` 或 `wrangler secret put`）。服務啟動時發現 secret 是舊版會在紀錄中提醒。
+- 直接執行或檔案可寫入的容器掛載：服務啟動時自動改寫，紀錄會寫出新增了哪些設定與備份檔名。
+
+只想檢查不改寫時用 `diw-server config-upgrade --check`（檔案需要更新時結束碼為 1）。不想讓啟動自動改寫時在設定檔加上 `DIW_CONFIG_UPGRADE=off`，啟動時只記錄提醒。設定檔中有這一版不讀的鍵時，啟動不會自動改寫，照舊拒絕啟動並說明哪一行，以免打錯字被默默註解掉；確認後用 `config-upgrade` 手動改寫。
+
+更早的版本：舊的 `/etc/diw-server/server.conf`（小寫 `key=value`）照樣可讀。compose 不再從 `.env` 讀服務設定，請把設定移到 `server.conf`：`DIW_DOMAIN=diw.example.org` 改為 `DIW_PUBLIC_URL=https://diw.example.org`，其他鍵照抄（`DIW_` 前綴、大寫）；`.env` 只剩映像版本與記憶體上限。Cloud Run 與 Cloudflare 原本分開的環境變數與 secret，改為整份 `server.conf` 一個 secret。
 
 ## 3. 方式一：容器（建議）
 

@@ -46,6 +46,8 @@ docker compose up -d
 
 打開 `https://<網域>/info` 確認功能與 `settingsSha256`，再到錢包設定的「正式服務端」填入網址與權杖。不用 Docker、沒有主機（Cloud Run、Cloudflare）或主機較舊時見 [docs/deploy.md](docs/deploy.md)。
 
+升級服務端後不必重填設定：`diw-server config-upgrade` 把舊的 `server.conf` 改寫成新版範本的版面，保留原本的值與自己寫的註解，新功能的設定以註解列出並附說明，舊檔留一份 `.bak`。compose 的作法見 [docs/deploy.md](docs/deploy.md) 第 2 節；systemd 與檔案可寫入的安裝會在啟動時自動執行。
+
 ## 開發
 
 錢包 repo 以 git submodule 釘選在 `wallet/`，服務端透過 composite build 使用其中的 `core`。建置需要 JDK 21 與 Android SDK；只開中繼時不需要原生程式庫；zkTLS 查驗主機需要含 `tlsn` 的原生程式庫（`DIW_ZK_NATIVE=require DIW_ZK_FEATURES=tlsn`，需要 Rust 工具鏈），否則 `/healthz` 回 503。
@@ -66,7 +68,7 @@ docker build -f Dockerfile.native -t diw-wallet-server:native .
 
 - 反射與資源設定在 `src/main/resources/META-INF/native-image/`，由 tracing agent 跑完整測試產生：`GRAALVM21_HOME=/path/to/graalvm-21 tools/native-metadata.sh`（agent 需和測試的 Java 21 同版）。新增路由或依賴後重跑並提交結果。
 - `./gradlew test -Pdiw.nativeServer=build/native/nativeCompile/diw-server` 讓 zkTLS 端對端測試改對原生執行檔執行。
-- 新增或修改設定時改 `ConfigKeys.kt`，再以 `diw-server config-template > deploy/server.conf.example` 重新產生範本；測試會比對兩者。
+- 新增或修改設定時改 `ConfigKeys.kt`，再以 `diw-server config-template > deploy/server.conf.example` 重新產生範本；測試會比對兩者。鍵改名時把舊名稱加進 `ConfigKeys.renamed`，舊設定檔才能繼續啟動並由 `config-upgrade` 改成新名稱；不要直接刪除舊鍵。
 
 - 升級錢包版本：在 `wallet/` checkout 新的 commit，提交 submodule 指標的變更，並確認 CI 通過。
 - CI 在 [.github/workflows/docker-image.yml](.github/workflows/docker-image.yml)：每次推送與 PR 執行測試，`v*` 標籤時發佈映像與 Release。穩定版用手動的 `Stable release` workflow 發佈，見 [docs/fork-setup.md](docs/fork-setup.md) 的「發佈」。Agent 無法推送 workflow 檔，修改需由有權限的人貼上。
