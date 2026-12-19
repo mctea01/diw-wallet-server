@@ -293,6 +293,9 @@ class DerivedPresentationTest {
         val cred = result(s)["credentials"]!!.jsonArray.single().jsonObject
         assertEquals(TravelDocumentFields.VCT, cred.str("type"))
         assertTrue(cred["checks"]!!.jsonArray.all { it.jsonObject.str("status") == "PASS" }, cred.toString())
+        // No claims asked: nothing selectively disclosable goes out, so only the wallet's own statement is there.
+        assertTrue(cred["claims"]!!.jsonArray.none { it.jsonObject.str("name") == TravelDocumentFields.DOCUMENT_NUMBER }, cred.toString())
+        assertEquals("HOLDER_DERIVED", cred.str("assurance"), cred.toString())
     }
 
     private val household = """
