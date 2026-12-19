@@ -221,6 +221,28 @@ class VerifierZkTest {
     }
 
     @Test
+    fun aRequestCancelledWhileConnectingIsClosedOnceItOpens() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val fake = FakeVerifier()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val web = ZkPassportWeb(fake, "https://diw.example.org", "DIW 網頁查驗", VerifierLimits(), { release.await(); ZkPassportConfig() }, scope)
+            val s = assertIs<ZkPassportWeb.Created.Ok>(web.create(ZkPassportAsk(emptySet(), 18, emptyList(), emptyList(), "test", devMode = false, faceMatch = false, strict = false), "10.0.0.1")).session
+            web.cancel(s)
+            assertEquals("cancelled", web.json(s).str("code"))
+            release.complete(Unit)
+            val opened = withTimeout(5.seconds) {
+                while (synchronized(fake.opened) { fake.opened.isEmpty() }) delay(10)
+                synchronized(fake.opened) { fake.opened.single().second }
+            }
+            withTimeout(5.seconds) { while (!opened.closed) delay(10) }
+            assertEquals("cancelled", web.json(s).str("code"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun onlyProofsWithAKeyAndAKnownReleaseGoToTheBrowser() {
         val store = FileZkAssetStore.bundled(Files.createTempDirectory("diw-zk").toFile(), HttpClient(Java))
         val zk = VerifierZk(store, { false }, withCrs = false)

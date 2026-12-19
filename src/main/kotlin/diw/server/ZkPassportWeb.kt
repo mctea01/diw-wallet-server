@@ -97,6 +97,8 @@ class ZkPassportWeb(
         @Volatile var session: ZkPassportSession? = null
         @Volatile var failed: String? = null
         @Volatile var finished: Instant? = null
+        /** Set by [cancel]; a session opened after it is closed at once. */
+        @Volatile var cancelled = false
         val expiresAt: Instant get() = created + LIFETIME
         val deadline: Instant get() = (finished ?: expiresAt) + KEPT
     }
@@ -122,8 +124,13 @@ class ZkPassportWeb(
             try {
                 val opened = verifier.open(request(ask), config(), scope)
                 s.session = opened
+                // Cancelled while connecting: cancel() found no session to close, so it is closed here.
+                if (s.cancelled) {
+                    opened.close()
+                    return@launch
+                }
                 // A session nobody answered ends at its expiry, so the bridge and relay connections are not left open.
-                while (isActive && clock() <= s.expiresAt && !finished(opened.state.value)) delay(1000)
+                while (isActive && !s.cancelled && clock() <= s.expiresAt && !finished(opened.state.value)) delay(1000)
                 if (!finished(opened.state.value)) opened.close()
                 s.finished = clock()
             } catch (e: CancellationException) {
@@ -172,6 +179,9 @@ class ZkPassportWeb(
 
     /** Ends the request; the page stops polling and the bridge and relay connections are closed. */
     fun cancel(s: Session) {
+        // The flag is written before the session is read, and the opener writes the session before reading the flag,
+        // so one of the two always closes it.
+        s.cancelled = true
         s.session?.close()
         if (s.failed == null && s.finished == null) s.failed = "cancelled"
         s.finished = clock()
