@@ -55,6 +55,8 @@ data class ServerConfig(
     val dataDir: File = File("/var/lib/diw-server"),
     /** A diw_zk library to load instead of the bundled ones; only features that need proofs load any. */
     val nativeLibrary: File? = null,
+    /** Rewrite a settings file from an earlier version at start ([ConfigUpgrade]); false leaves it as is. */
+    val configUpgrade: Boolean = true,
     val relay: RelayLimits = RelayLimits(),
     val bondsAge: BondsAgeLimits = BondsAgeLimits(),
     /** Verify Bonds age proofs here (needs the native library and about 450 MB of verifying keys); otherwise relay only. */
@@ -150,6 +152,7 @@ data class ServerConfig(
             "data_dir" to dataDir.path,
             "trust_forwarded" to trustForwarded.toString(),
             "native_library" to nativeLibrary?.path,
+            "config_upgrade" to if (configUpgrade) "auto" else "off",
             "relay_max_rooms" to relay.maxRooms.toString(),
             "relay_lifetime_minutes" to relay.lifetime.inWholeMinutes.toString(),
             "relay_max_mb" to (relay.maxBytes shr 20).toString(),
@@ -251,9 +254,10 @@ data class ServerConfig(
 
         /**
          * Reads one settings file: `DIW_<KEY>=value` or `key=value` lines, `#` comments, an optional `export ` and
-         * optional surrounding quotes, as docker compose and systemd read env files. Unknown keys are an error.
+         * optional surrounding quotes, as docker compose and systemd read env files. Unknown keys are an error; a key in
+         * [renamed] is read under its new name.
          */
-        fun parseFile(text: String, origin: String): Map<String, String> {
+        fun parseFile(text: String, origin: String, renamed: Map<String, String> = ConfigKeys.renamed): Map<String, String> {
             val values = LinkedHashMap<String, String>()
             text.removePrefix("﻿").lineSequence().forEachIndexed { index, raw ->
                 val line = raw.trim()
@@ -262,7 +266,10 @@ data class ServerConfig(
                 val eq = body.indexOf('=')
                 require(eq > 0) { "$origin line ${index + 1}: expected KEY=value" }
                 val name = body.substring(0, eq).trim().let { if (it.startsWith("DIW_", ignoreCase = true)) it.substring(4) else it }.lowercase()
-                require(name in ConfigKeys.names) { "Unknown setting: $name ($origin line ${index + 1})" }
+                    .let { renamed[it] ?: it }
+                require(name in ConfigKeys.names) {
+                    "Unknown setting: $name ($origin line ${index + 1}); fix the name, or move settings this version does not read out of the way with diw-server config-upgrade"
+                }
                 var value = body.substring(eq + 1).trim()
                 if (value.length >= 2 && (value.first() == '"' && value.last() == '"' || value.first() == '\'' && value.last() == '\'')) {
                     value = value.substring(1, value.length - 1)
@@ -288,6 +295,10 @@ data class ServerConfig(
                 } else if (named != null) {
                     throw IllegalArgumentException("Config file not found: ${file.path}")
                 }
+            }
+            // A renamed key's old variable still counts; its new name, set below, wins.
+            ConfigKeys.renamed.forEach { (old, new) ->
+                env["DIW_" + old.uppercase()]?.let { values[new] = it.trim(); sources[new] = "environment (DIW_${old.uppercase()})" }
             }
             // Only known keys: other DIW_ variables (the wallet build's, the start script's DIW_SERVER_OPTS) are not settings.
             ConfigKeys.all.forEach { key -> env[key.env]?.let { values[key.name] = it.trim(); sources[key.name] = "environment" } }
@@ -417,6 +428,11 @@ data class ServerConfig(
                 features = features,
                 dataDir = File(str("data_dir") ?: "/var/lib/diw-server"),
                 nativeLibrary = str("native_library")?.let { File(it) }?.also { require(it.isFile) { "native_library not found: ${it.path}" } },
+                configUpgrade = when (str("config_upgrade")?.lowercase()) {
+                    null, "auto" -> true
+                    "off" -> false
+                    else -> throw IllegalArgumentException("config_upgrade must be auto or off")
+                },
                 relay = RelayLimits(
                     maxRooms = int("relay_max_rooms", 64, 1..10_000),
                     lifetime = int("relay_lifetime_minutes", 15, 1..120).minutes,

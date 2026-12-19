@@ -5,6 +5,8 @@
 # - Cloudflare Containers: the Worker secret SERVER_CONF (wrangler secret put SERVER_CONF < server.conf).
 # Each line is DIW_<KEY>=value without quotes (lower-case key=value is read too). An environment variable of
 # the same name overrides the file. Unknown keys stop the start. Keep this file mode 0600 when it holds secrets.
+# After a server upgrade, diw-server config-upgrade (or the start itself, see config_upgrade) rewrites an older
+# file in this layout: values and your own comments stay, new settings appear commented out.
 
 # --- General ---
 # Address wallets use, e.g. https://diw.example.org; session links, relay and web verifier URLs are built from it.
@@ -25,6 +27,8 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_TRUST_FORWARDED=
 # A diw_zk library file built or downloaded for this host, loaded instead of the bundled ones (diw-server native-check shows which one runs and why others do not).
 # DIW_NATIVE_LIBRARY=
+# auto: at start, rewrite a settings file from an earlier version in this version's layout, keeping its values and comments (a dated .bak copy stays beside it); off: leave it and only log that it is out of date. Default: auto.
+# DIW_CONFIG_UPGRADE=auto
 
 # --- Relay ---
 # Rooms at once. Default: 64.
