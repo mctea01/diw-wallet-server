@@ -27,6 +27,7 @@ import diw.wallet.core.zk.ZkBrowserProof
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
@@ -68,7 +69,7 @@ class KeyJwsSigner(private val key: AsymmetricKey, override val clientId: String
 }
 
 /** A wallet a page can open directly: what it is called and the link that opens it. */
-data class WalletLink(val id: String, val label: String, val url: String, val note: String? = null)
+data class WalletLink(val id: String, val label: Msg, val url: String, val note: Msg? = null)
 
 /** Links that open a wallet on the device the page runs on, or the official client of a card. */
 object WalletLinks {
@@ -89,13 +90,13 @@ object WalletLinks {
         val sdJwt = formats.any { it == "dc+sd-jwt" || it == "vc+sd-jwt" }
         val w3c = formats.any { it in PresentationVerifier.JWT_VC_FORMATS || it in PresentationVerifier.LDP_FORMATS }
         return buildList {
-            add(WalletLink("diw", "本錢包（DIW 皮夾）", intent("openid4vp", "", q, DIW_PACKAGE), "Android 直接開啟本錢包；其他系統請改用掃描或「其他標準皮夾」"))
-            add(WalletLink("openid4vp", "其他標準皮夾（openid4vp://）", "openid4vp://?$q"))
+            add(WalletLink("diw", Msg("link_diw"), intent("openid4vp", "", q, DIW_PACKAGE), Msg("link_diw_note")))
+            add(WalletLink("openid4vp", Msg("link_standard"), "openid4vp://?$q"))
             if ((mdoc || sdJwt) && !w3c) {
-                add(WalletLink("haip", "HAIP 皮夾（haip-vp://）", "haip-vp://?$q", "高保證互通 Profile，EUDI 與 Multipaz 皮夾支援"))
-                add(WalletLink("eudi", "EUDI 參考皮夾（eudi-openid4vp://）", "eudi-openid4vp://?$q", "歐盟數位身分皮夾參考實作的官方入口"))
+                add(WalletLink("haip", Msg("link_haip"), "haip-vp://?$q", Msg("link_haip_note")))
+                add(WalletLink("eudi", Msg("link_eudi"), "eudi-openid4vp://?$q", Msg("link_eudi_note")))
             }
-            if (mdoc && !sdJwt && !w3c) add(WalletLink("mdoc", "mdoc 皮夾（mdoc-openid4vp://）", "mdoc-openid4vp://?$q", "ISO 18013-7 附錄 B 的 mdoc 入口"))
+            if (mdoc && !sdJwt && !w3c) add(WalletLink("mdoc", Msg("link_mdoc"), "mdoc-openid4vp://?$q", Msg("link_mdoc_note")))
         }
     }
 
@@ -103,28 +104,30 @@ object WalletLinks {
     fun twdiw(clientId: String, requestUri: String, moica: Boolean): List<WalletLink> {
         val q = query(clientId, requestUri)
         return buildList {
-            add(WalletLink("diw", "本錢包（DIW 皮夾）", intent(if (moica) "openid4vp" else "modadigitalwallet", "authorize", q, DIW_PACKAGE), "Android 直接開啟本錢包"))
+            add(WalletLink("diw", Msg("link_diw"), intent(if (moica) "openid4vp" else "modadigitalwallet", "authorize", q, DIW_PACKAGE), Msg("link_diw_android_note")))
             if (moica) {
-                add(WalletLink("bonds", "Bonds（openid4vp://）", "openid4vp://authorize?$q", "自然人憑證自發卡的發卡 App"))
+                add(WalletLink("bonds", Msg("link_bonds"), "openid4vp://authorize?$q", Msg("link_bonds_note")))
             } else {
-                add(WalletLink("twdiw", "數位憑證皮夾（官方 App）", "modadigitalwallet://authorize?$q", "數位發展部的官方 App；本錢包也會出現在選單中"))
-                add(WalletLink("twdiw-android", "數位憑證皮夾（Android 指定官方 App）", intent("modadigitalwallet", "authorize", q, TWDIW_PACKAGE), "只開官方 App，不出現選單"))
-                add(WalletLink("openid4vp", "其他皮夾（openid4vp://）", "openid4vp://authorize?$q"))
+                add(WalletLink("twdiw", Msg("link_twdiw"), "modadigitalwallet://authorize?$q", Msg("link_twdiw_note")))
+                add(WalletLink("twdiw-android", Msg("link_twdiw_android"), intent("modadigitalwallet", "authorize", q, TWDIW_PACKAGE), Msg("link_twdiw_android_note")))
+                add(WalletLink("openid4vp", Msg("link_other"), "openid4vp://authorize?$q"))
             }
         }
     }
 
-    fun json(links: List<WalletLink>): JsonArray = buildJsonArray {
-        links.forEach { l -> addJsonObject { put("id", l.id); put("label", l.label); put("url", l.url); l.note?.let { put("note", it) } } }
+    fun json(links: List<WalletLink>, language: String): JsonArray = buildJsonArray {
+        links.forEach { l -> addJsonObject { put("id", l.id); put("label", l.label, language); put("url", l.url); l.note?.let { put("note", it, language) } } }
     }
 }
 
-/** One choice on the verifier page: a DCQL query, or the government wallet's dialect ([kind] twdiw or moica). */
+/**
+ * One choice on the verifier page: a DCQL query, or the government wallet's dialect ([kind] twdiw or moica). Its texts
+ * are the messages group_[group], preset_[text] and preset_[text]_detail.
+ */
 data class VerifierPreset(
     val id: String,
     val group: String,
-    val title: String,
-    val detail: String,
+    val text: String,
     val kind: String,
     val dcql: JsonObject? = null,
     /** The page asks for the W3C type and writes it into meta.type_values. */
@@ -145,7 +148,8 @@ data class VerifierPreset(
  */
 data class BondsQuestion(val type: HolderDerivedType, val rule: String, val params: List<BondsParam>, val claims: List<BondsClaim>)
 
-data class BondsParam(val name: String, val label: String, val placeholder: String, val required: Boolean = true)
+/** A parameter of a question; its label and example are the messages param_[text] and param_[text]_example. */
+data class BondsParam(val name: String, val text: String, val required: Boolean = true)
 
 data class BondsClaim(val claim: String, val needs: String? = null)
 
@@ -159,7 +163,6 @@ object VerifierPresets {
     private const val PHOTO_DG = "org.iso.23220.datagroups.1"
     const val DOCUMENT_DERIVED_VCT = DerivedCredentials.VCT
     const val TRAVEL_DERIVED_VCT = TravelDocumentFields.VCT
-    private const val BONDS = "Bonds 文件衍生（MyData）"
 
     private fun bonds(type: HolderDerivedType, rule: String, params: List<BondsParam>, claims: List<BondsClaim>) =
         BondsQuestion(type, rule, params, claims)
@@ -230,55 +233,60 @@ object VerifierPresets {
     private fun dcql(query: JsonObject) = buildJsonObject { putJsonArray("credentials") { add(query) } }
 
     val all: List<VerifierPreset> = listOf(
-        VerifierPreset("eudi-pid-sdjwt", "歐盟數位身分（EUDI）", "個人身分資料 PID（SD-JWT VC）", "urn:eudi:pid:1：姓名、出生日期、國籍", "dcql",
+        VerifierPreset("eudi-pid-sdjwt", "eudi", "pid_sdjwt", "dcql",
             sdJwt("urn:eudi:pid:1", listOf("family_name", "given_name", "birthdate", "nationalities")), catalog = "eudi-pid-sdjwt"),
-        VerifierPreset("eudi-pid-mdoc", "歐盟數位身分（EUDI）", "個人身分資料 PID（mdoc）", "eu.europa.ec.eudi.pid.1：姓名、出生日期、國籍、發證國與效期", "dcql",
+        VerifierPreset("eudi-pid-mdoc", "eudi", "pid_mdoc", "dcql",
             mdoc(PID, mapOf(PID to listOf("family_name", "given_name", "birth_date", "nationality", "issuing_country", "expiry_date"))), catalog = "eudi-pid-mdoc"),
-        VerifierPreset("eudi-pid-age", "歐盟數位身分（EUDI）", "PID 年滿 18 歲", "只揭露 age_over_18", "dcql", mdoc(PID, mapOf(PID to listOf("age_over_18"))), catalog = "eudi-pid-mdoc"),
-        VerifierPreset("mdl-identity", "行動駕照（ISO 18013-5 mDL）", "駕照身分", "姓名、出生日期、相片、證號、發證機關與效期", "dcql",
+        VerifierPreset("eudi-pid-age", "eudi", "pid_age", "dcql", mdoc(PID, mapOf(PID to listOf("age_over_18"))), catalog = "eudi-pid-mdoc"),
+        VerifierPreset("mdl-identity", "mdl", "mdl_identity", "dcql",
             mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "birth_date", "portrait", "document_number", "issuing_country", "issuing_authority", "issue_date", "expiry_date"))), catalog = "mdl"),
-        VerifierPreset("mdl-driving", "行動駕照（ISO 18013-5 mDL）", "駕駛資格", "姓名、相片、駕駛類別與效期", "dcql",
+        VerifierPreset("mdl-driving", "mdl", "mdl_driving", "dcql",
             mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "portrait", "driving_privileges", "expiry_date"))), catalog = "mdl"),
-        VerifierPreset("mdl-age18", "行動駕照（ISO 18013-5 mDL）", "年滿 18 歲", "age_over_18 與相片", "dcql", mdoc(MDL, mapOf(MDL_NS to listOf("age_over_18", "portrait"))), catalog = "mdl"),
-        VerifierPreset("photo-id", "電子護照與 Photo ID", "Photo ID（ISO 23220）", "持卡人以電子護照建立的 Photo ID，附晶片檔案以重做被動驗證", "dcql",
+        VerifierPreset("mdl-age18", "mdl", "age18", "dcql", mdoc(MDL, mapOf(MDL_NS to listOf("age_over_18", "portrait"))), catalog = "mdl"),
+        VerifierPreset("photo-id", "passport", "photo_id", "dcql",
             mdoc(PHOTO_ID, mapOf(PHOTO_NS to listOf("family_name", "given_name", "birth_date", "portrait", "nationality", "issuing_country", "document_number", "expiry_date"),
                 PHOTO_DG to listOf("dg1", "dg2", "sod"))), catalog = "photo-id"),
-        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel(), catalog = "travel-derived"),
-        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由文件衍生，可附 zkPDF 證明與時戳；要求文件標題與簽章者，可再加上文件內容的欄位", "dcql", document(), claimsInput = true, catalog = "document-derived"),
-        VerifierPreset("identity-bundle", "彙整身分憑證", "彙整身分憑證（SD-JWT VC）", "本錢包以持有人的個人資訊為基礎，彙整已有憑證、已簽署與未簽署檔案的身分欄位，證據逐欄列出來源與信任等級。要求姓名、出生日期與身分證號，憑證沒有的欄位改以較少的欄位回答；可再加上其他欄位。屬於持有人衍生", "dcql",
+        VerifierPreset("travel-derived", "passport", "travel", "dcql", travel(), catalog = "travel-derived"),
+        VerifierPreset("document-derived", "document", "document", "dcql", document(), claimsInput = true, catalog = "document-derived"),
+        VerifierPreset("identity-bundle", "identity", "identity", "dcql",
             identity(), claimsInput = true, holderDerived = true, catalog = "identity-bundle"),
-        VerifierPreset("bonds-household", BONDS, "戶籍：設籍縣市與設籍月數", "持有人從 MyData 下載的現戶全戶戶籍資料，錢包當場回答是否設籍於指定縣市（可加設籍滿幾個月），不揭露地址、身分證號與家人", "dcql",
+        VerifierPreset("bonds-household", "bonds", "household", "dcql",
             sdJwt(HolderDerivedTypes.household.vct, listOf("registered_in_city")),
             bonds = bonds(HolderDerivedTypes.household, DerivedRule.HOUSEHOLD,
-                listOf(BondsParam("city", "設籍縣市", "例如 臺北市"), BondsParam("min_months", "設籍滿幾個月（選填）", "例如 6", required = false)),
+                listOf(BondsParam("city", "city"), BondsParam("min_months", "months", required = false)),
                 listOf(BondsClaim("registered_in_city"), BondsClaim("registered_at_least_months", needs = "min_months")))),
-        VerifierPreset("bonds-income", BONDS, "所得：是否在門檻內", "持有人從 MyData 下載的個人所得資料，錢包當場回答指定年度的所得是否不超過門檻，不揭露金額", "dcql",
+        VerifierPreset("bonds-income", "bonds", "income", "dcql",
             sdJwt(HolderDerivedTypes.income.vct, listOf("tax_year", "income_within_ceiling")),
             bonds = bonds(HolderDerivedTypes.income, DerivedRule.INCOME,
-                listOf(BondsParam("tax_year", "所得年度（西元）", "例如 2025"), BondsParam("ceiling_twd", "所得門檻（新臺幣元）", "例如 600000")),
+                listOf(BondsParam("tax_year", "tax_year"), BondsParam("ceiling_twd", "ceiling")),
                 listOf(BondsClaim("tax_year"), BondsClaim("income_within_ceiling")))),
-        VerifierPreset("bonds-insurance", BONDS, "勞保：指定日期是否在保", "持有人從 MyData 下載的被保險人投保資料，錢包當場回答指定日期是否有勞保，不揭露投保單位與薪資", "dcql",
+        VerifierPreset("bonds-insurance", "bonds", "insurance", "dcql",
             sdJwt(HolderDerivedTypes.laborInsurance.vct, listOf("on_date", "insured_on_date")),
             bonds = bonds(HolderDerivedTypes.laborInsurance, DerivedRule.INSURANCE,
-                listOf(BondsParam("on_date", "查詢日期", "例如 2026-12-01")),
+                listOf(BondsParam("on_date", "date")),
                 listOf(BondsClaim("on_date"), BondsClaim("insured_on_date")))),
-        VerifierPreset("w3c-jwt", "W3C 可驗證憑證", "W3C VC（JWT，jwt_vc_json）", "VCDM 1.1 與 2.0 的 JWT 憑證，含 SD-JWT 包裝的 W3C 憑證；Microsoft Verified ID 卡片也是此格式", "dcql", w3c("jwt_vc_json"), typeInput = true),
-        VerifierPreset("w3c-ldp", "W3C 可驗證憑證", "W3C VC（JSON-LD，Data Integrity）", "ldp_vc：ECDSA、EdDSA 與 bbs-2023（選擇性揭露、假名）", "dcql", w3c("ldp_vc"), typeInput = true),
-        VerifierPreset("twdiw", "台灣數位憑證皮夾", "數位憑證皮夾卡片（官方方言）", "以官方查驗端的方言請求，填卡片類型代碼與欄位。因數發部系統更新未公開實作細節，數發部提供的憑證及驗證目前不支援，有需求請使用官方 App", "twdiw"),
-        VerifierPreset("moica", "台灣數位憑證皮夾", "自然人憑證自發卡（Bonds）", "持卡人以自然人憑證自行簽署的卡片", "moica"),
-        VerifierPreset("custom", "自訂", "自訂 DCQL", "直接編輯 DCQL，可同時要求多張證件（credential_sets）", "dcql", sdJwt("urn:eudi:pid:1", listOf("given_name"))),
+        VerifierPreset("w3c-jwt", "w3c", "w3c_jwt", "dcql", w3c("jwt_vc_json"), typeInput = true),
+        VerifierPreset("w3c-ldp", "w3c", "w3c_ldp", "dcql", w3c("ldp_vc"), typeInput = true),
+        VerifierPreset("twdiw", "twdiw", "twdiw", "twdiw"),
+        VerifierPreset("moica", "twdiw", "moica", "moica"),
+        VerifierPreset("custom", "custom", "custom", "dcql", sdJwt("urn:eudi:pid:1", listOf("given_name"))),
     )
 
-    /** The zkPassport choice, offered when the server verifies zkPassport answers (verifier_zk). */
-    fun zkPassport(): JsonObject = buildJsonObject {
-        put("id", "zkpassport"); put("group", "電子護照與 Photo ID"); put("title", "zkPassport 零知識護照證明")
-        put("detail", "持有人以 zkPassport App 或本錢包讀取護照晶片，只證明要求的欄位與條件（例如年滿 18 歲、國籍），伺服器以原生程式庫驗證證明"); put("kind", "zkpassport")
+    private fun JsonObjectBuilder.texts(language: String, group: String, text: String) {
+        put("group", VerifierText.text(language, "group_$group"))
+        put("title", VerifierText.text(language, "preset_$text"))
+        put("detail", VerifierText.text(language, "preset_${text}_detail"))
     }
 
-    fun json(): JsonArray = buildJsonArray {
+    /** The zkPassport choice, offered when the server verifies zkPassport answers (verifier_zk). */
+    fun zkPassport(language: String = VerifierText.DEFAULT): JsonObject = buildJsonObject {
+        put("id", "zkpassport"); texts(language, "passport", "zkpassport"); put("kind", "zkpassport")
+    }
+
+    fun json(language: String = VerifierText.DEFAULT): JsonArray = buildJsonArray {
         all.forEach { p ->
             addJsonObject {
-                put("id", p.id); put("group", p.group); put("title", p.title); put("detail", p.detail); put("kind", p.kind)
+                put("id", p.id); texts(language, p.group, p.text); put("kind", p.kind)
                 p.dcql?.let { put("dcql", it) }
                 if (p.typeInput) put("typeInput", true)
                 if (p.claimsInput) put("claimsInput", true)
@@ -287,7 +295,10 @@ object VerifierPresets {
                 p.bonds?.let { b ->
                     putJsonObject("bonds") {
                         put("rule", b.rule)
-                        putJsonArray("params") { b.params.forEach { addJsonObject { put("name", it.name); put("label", it.label); put("placeholder", it.placeholder); put("required", it.required) } } }
+                        putJsonArray("params") { b.params.forEach { addJsonObject {
+                            put("name", it.name); put("required", it.required)
+                            put("label", VerifierText.text(language, "param_${it.text}")); put("placeholder", VerifierText.text(language, "param_${it.text}_example"))
+                        } } }
                         putJsonArray("claims") { b.claims.forEach { addJsonObject { put("claim", it.claim); it.needs?.let { n -> put("needs", n) } } } }
                     }
                 }
@@ -309,6 +320,8 @@ data class StandardAsk(
     val responseMode: String,
     /** The question of a Bonds holder-derived request, sent as bonds_rule beside the DCQL query. */
     val bondsRule: DerivedRule? = null,
+    /** The language the page showed when it asked. */
+    val language: String = VerifierText.DEFAULT,
 ) {
     val formats: Set<String> get() = (dcql["credentials"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("format") }.toSet()
 
@@ -319,7 +332,7 @@ data class StandardAsk(
         const val MAX_QUERIES = 8
 
         /** The ask in a session request, or a message saying what is wrong. */
-        fun parse(body: JsonObject): Result<StandardAsk> = runCatching {
+        fun parse(body: JsonObject, language: String = VerifierText.DEFAULT): Result<StandardAsk> = runCatching {
             val dcql = body["dcql"] as? JsonObject ?: throw IllegalArgumentException("dcql is a DCQL query object")
             val credentials = (dcql["credentials"] as? JsonArray)?.map { it as? JsonObject ?: throw IllegalArgumentException("Each credential query is an object") }
                 ?: throw IllegalArgumentException("dcql.credentials is required")
@@ -343,8 +356,9 @@ data class StandardAsk(
             val prefix = body.str("clientIdPrefix")?.takeIf { it in PREFIXES } ?: PREFIXES.first()
             val mode = if (body.str("responseMode") == "direct_post") "direct_post" else "direct_post.jwt"
             val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
-            StandardAsk(dcql, clean(body.str("title"), 60) ?: "證件查驗", clean(body.str("purpose"), 100) ?: "身分查驗",
-                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode, bondsRule)
+            StandardAsk(dcql, clean(body.str("title"), 60) ?: VerifierText.text(language, "title_default"),
+                clean(body.str("purpose"), 100) ?: VerifierText.text(language, "purpose_default"),
+                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode, bondsRule, language)
         }
 
         /**
@@ -400,6 +414,8 @@ class StandardVerifier(
         val links: List<WalletLink>,
     ) {
         @Volatile var result: JsonObject? = null
+        /** The language the page shows now (its polls say): the answer's checks are worded in it. */
+        @Volatile var language: String = ask.language
         /** Creation order, finer than [created] (whole seconds), for dropping the oldest kept results. */
         val order: Long = TwdiwVerifier.ORDER.incrementAndGet()
         /** Whether a wallet fetched the request object: the holder scanned the code or opened the link. */
@@ -466,7 +482,7 @@ class StandardVerifier(
         val signer = signer(ask.clientIdPrefix)
         val session = if (dcApi) {
             // The Digital Credentials API requests carry no bonds_rule: a Bonds question goes by link or QR code.
-            require(ask.bondsRule == null) { "Bonds 文件衍生的問題請用 QR Code 或連結出示，瀏覽器數位憑證 API 不帶問題" }
+            require(ask.bondsRule == null) { "a Bonds question goes by QR code or link, not through the Digital Credentials API" }
             val request = DcApiRequests.build(DcApiRequests.PROTOCOLS, ask.dcql, origin, signer, x509.key)
             Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, true, request.session, null, request.requests, emptyList())
         } else {
@@ -529,11 +545,16 @@ class StandardVerifier(
     /** The holder's direct_post. Returns the error to answer with, or null when the response was taken. */
     suspend fun respond(id: String, form: Map<String, String>): String? {
         val s = sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt } ?: return "Unknown or expired request"
+        val language = s.language
+        return VerifierText.withLanguage(language) { answer(s, form, language) }
+    }
+
+    private suspend fun answer(s: Session, form: Map<String, String>, language: String): String? {
         val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }.getOrElse { unverifiable(it) }
         val walletError = form["error"] != null
         // A wallet's error response ends the session only when it carries the request's state.
         if (walletError && verification.sessionChecks.any { it.name == "state" && it.status == CheckStatus.FAIL }) return "state mismatch"
-        val refused = store(s, verification)
+        val refused = store(s, verification, language)
         // A wallet's error response (it will not answer) is taken: it is the session's answer.
         return refused.takeUnless { walletError }
     }
@@ -542,9 +563,11 @@ class StandardVerifier(
     suspend fun respondDcApi(s: Session, response: JsonObject): Result<JsonObject> {
         if (!s.dcApi || Clock.System.now() > s.expiresAt) return Result.failure(IllegalStateException("Unknown or expired request"))
         if (!DcApiRequests.known(response)) return Result.failure(IllegalArgumentException("Unsupported protocol"))
-        val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }.getOrElse { unverifiable(it) }
-        store(s, verification, response.str("protocol"))?.let { return Result.failure(IllegalStateException(it)) }
-        return Result.success(s.result!!)
+        val language = s.language
+        return VerifierText.withLanguage(language) {
+            val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }.getOrElse { unverifiable(it) }
+            store(s, verification, language, response.str("protocol"))?.let { Result.failure(IllegalStateException(it)) } ?: Result.success(s.result!!)
+        }
     }
 
     /**
@@ -557,8 +580,8 @@ class StandardVerifier(
         return PresentationVerification(emptyList(), "invalid_response", "response could not be verified (${e::class.simpleName})")
     }
 
-    private fun store(s: Session, v: PresentationVerification, protocol: String? = null): String? {
-        val result = resultJson(v, s.ask, protocol)
+    private fun store(s: Session, v: PresentationVerification, language: String, protocol: String? = null): String? {
+        val result = resultJson(v, s.ask, protocol, language)
         synchronized(s) {
             if (s.result != null) return "This request was already answered"
             s.proofs = v.credentials.flatMap { it.browserProofs }
@@ -568,19 +591,24 @@ class StandardVerifier(
         return if (v.error != null) (v.errorDescription ?: v.error) else null
     }
 
-    /** The verdict as the page shows it; disclosed values stay in memory only and are never logged. */
-    fun resultJson(v: PresentationVerification, ask: StandardAsk, protocol: String?): JsonObject = buildJsonObject {
+    /**
+     * The verdict as the page shows it; disclosed values stay in memory only and are never logged. Core's wording of the
+     * checks is in the language of the running [VerifierText.withLanguage], which [language] names for the page.
+     */
+    private fun resultJson(v: PresentationVerification, ask: StandardAsk, protocol: String?, language: String): JsonObject = buildJsonObject {
         val creds = v.credentials.map { c -> Triple(c, VerificationPolicy.assurance(c), ask.policy.evaluate(c, statusJudgedApart = true)) }
         val accepted = v.passedAt(ask.risk) && creds.all { it.third.status == CheckStatus.PASS }
         put("accepted", accepted)
+        val error = v.error
         put("summary", when {
-            v.error != null -> WALLET_ERRORS[v.error]?.let { it + (v.errorDescription?.let { d -> "（$d）" } ?: "") }
-                ?: ("出示內容無法驗證：" + (v.errorDescription ?: v.error))
-            v.credentials.isEmpty() -> "沒有收到任何證件"
-            accepted -> "通過：每一張證件都通過檢查，且符合接受的保證層級"
-            v.credentials.any { !it.passedExceptStatus } -> "未通過：有證件沒有通過檢查"
-            else -> "未通過：證件不符合接受的保證層級或狀態要求"
-        })
+            error in WALLET_ERRORS -> Msg("wallet_$error").let { m -> v.errorDescription?.let { Msg("with_detail", m, it) } ?: m }
+            error != null -> Msg("sum_unverifiable", v.errorDescription ?: error)
+            v.credentials.isEmpty() -> Msg("sum_none")
+            accepted -> Msg("sum_passed")
+            v.credentials.any { !it.passedExceptStatus } -> Msg("sum_failed_checks")
+            else -> Msg("sum_failed_policy")
+        }, language)
+        put("language", language)
         protocol?.let { put("protocol", it) }
         v.error?.let { put("error", it) }
         put("risk", ask.risk.name)
@@ -607,7 +635,10 @@ class StandardVerifier(
                     putJsonArray("evidence") { c.evidence.forEach { addJsonObject { put("name", it.name); put("status", it.status.name); put("detail", it.detail) } } }
                     putJsonArray("claims") {
                         c.claims.forEach { (k, value) ->
-                            addJsonObject { put("name", k); put("value", if (value.length > MAX_VALUE) "（${value.length} 字元，未顯示）" else value) }
+                            addJsonObject {
+                                put("name", k)
+                                if (value.length > MAX_VALUE) put("value", Msg("value_hidden", value.length), language) else put("value", value)
+                            }
                         }
                     }
                 }
@@ -626,16 +657,10 @@ class StandardVerifier(
         const val MAX_VALUE = 600
 
         /**
-         * What the holder's wallet said when it would not answer (OpenID4VP 1.0 section 8.5): the session ends there
-         * instead of waiting until the request expires.
+         * What the holder's wallet says when it will not answer (OpenID4VP 1.0 section 8.5): the session ends there
+         * instead of waiting until the request expires. Each has a message wallet_<error>.
          */
-        val WALLET_ERRORS = mapOf(
-            "access_denied" to "持卡人拒絕出示，或錢包裡沒有符合要求的證件；這次查驗已結束",
-            "invalid_request" to "持卡人的錢包認為這個請求有誤，沒有出示；這次查驗已結束",
-            "vp_formats_not_supported" to "持卡人的錢包不支援要求的證件格式；這次查驗已結束",
-            "invalid_request_uri_method" to "持卡人的錢包無法以這種方式取得請求；這次查驗已結束",
-            "wallet_unavailable" to "持卡人的錢包目前無法處理請求；這次查驗已結束",
-        )
+        val WALLET_ERRORS = setOf("access_denied", "invalid_request", "vp_formats_not_supported", "invalid_request_uri_method", "wallet_unavailable")
         const val BONDS_RULE = "bonds_rule"
         private val log = org.slf4j.LoggerFactory.getLogger(StandardVerifier::class.java)
         const val DCQL_MAX_BYTES = 16 shl 10
