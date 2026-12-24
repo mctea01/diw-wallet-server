@@ -259,7 +259,8 @@ class FederationForwarder(
     /**
      * A request for [feature] this server sends on: a job or session goes to the member that created it, anything else
      * to subordinates that share the feature and then to the superiors in order. With [first] (federation_forward_order
-     * federation) the request is shared in turn among this server when [here] has the feature, the member [from] when
+     * federation) the request is shared in turn among this server when [here] has the feature and it has no superior
+     * to send the feature to, the member [from] when
      * it can answer itself, and the subordinates; a share for this server or for [from] is returned as an assignment, so
      * no answer travels back and forth. Null when none answers.
      */
@@ -282,8 +283,11 @@ class FederationForwarder(
             if (valid) attempt(target)?.let { return it } else holders.remove(feature + " " + objectId(path))
         }
         if (first && feature in Forwardable.stateless) {
+            // A member that sends the feature on to superiors leaves the share to the top of the federation, which
+            // may assign the request back; only a server that asks no one above takes a turn itself.
+            val top = feature !in config.federation.forward || config.federation.anchors.isEmpty()
             val pool = buildList {
-                if (here) add(federation.entityId)
+                if (here && top) add(federation.entityId)
                 if (from != null && from.capable) add(from.entityId)
                 subordinates.filter { it.entityId != except && feature in sharedBy(it) }.forEach { add(it.entityId) }
             }
