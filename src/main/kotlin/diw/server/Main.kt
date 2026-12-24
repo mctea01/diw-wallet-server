@@ -510,6 +510,25 @@ fun Application.module(server: Server) {
                         put("entityId", f.entityId)
                         putJsonArray("authorityHints") { server.config.federation.authorityHints.forEach { add(JsonPrimitive(it)) } }
                         put("superior", f.isSuperior)
+                        // What this server and the members it reaches offer (DESIGN 4.2).
+                        val settings = server.config.federation
+                        val c = FederationCapabilities.of(server)
+                        put("forwardOrder", settings.order)
+                        put("capabilities", buildJsonObject {
+                            putJsonArray("local") { c.local.sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("available") { c.available(settings.forward).sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("shared") { c.shared(settings.share, settings.forward).sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("total") { c.total.sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("members") {
+                                c.members.forEach { m ->
+                                    add(buildJsonObject {
+                                        put("entityId", m.entityId)
+                                        put("role", if (m.superior) "superior" else "subordinate")
+                                        putJsonArray("features") { m.features.sorted().forEach { add(JsonPrimitive(it)) } }
+                                    })
+                                }
+                            }
+                        })
                     })
                 }
             }

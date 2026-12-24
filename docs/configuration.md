@@ -132,7 +132,10 @@
 Play Integrity 與 OPRF 也可以這樣轉，另外還有：
 
 - 替代錨點：`DIW_FEDERATION_FORWARD_ANCHORS=https://diw.example.org,https://backup.example.org` 依序嘗試，前一個連不上就換下一個；每個錨點都要把這台服務端登錄為下級。
+- 順序 `DIW_FEDERATION_FORWARD_ORDER`：`local`（預設）時本機有的功能直接在本機回應，本機沒有或失敗才交給聯盟；`federation` 時 Play Integrity 與 OPRF 先交給聯盟分配，錨點把請求輪流分給自己、提出請求的成員與分享該功能的下級。輪到提出請求的成員時，錨點只回一個簽章過的「自行處理」指派，成員直接在本機回應，結果不經過錨點。錨點自己也可以設 `federation`，把請求分給下級分擔。
 - 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有成員都沒回應就由它自己回應，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。zkPassport 與 Bonds 年齡查驗沒有這個退路。
+- 回應簽章：成員之間的每個回應都以聯盟金鑰簽署（標頭 `DIW-Federation-Response`）；錨點轉交下級的結果時，附上下級的原始簽章與錨點對該下級的 Subordinate Statement，錢包設定的服務端驗過後再以自己的金鑰簽給錢包。簽章不對的回應會被略過，換下一個成員。
+- 聯盟總能力：錢包設定的服務端 `/info` 的 `federation.capabilities` 列出本機功能、錢包經這台可用的功能、每個成員提供的功能與合計；`GET /federation/v1/capabilities` 是成員之間查詢用的公開端點。
 
 服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。轉送經過的成員看得到請求與結果（zkPassport 證明工作包含 SOD 與 DG1），看不到錢包的位址；只和自己信任的服務端組成聯盟。
 

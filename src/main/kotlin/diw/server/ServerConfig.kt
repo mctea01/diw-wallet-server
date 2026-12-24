@@ -205,6 +205,7 @@ data class ServerConfig(
             "federation_forward" to federation.forward.sorted().joinToString(",").ifEmpty { null },
             "federation_forward_anchors" to federation.forwardAnchors.joinToString(",").ifEmpty { null },
             "federation_share" to federation.share.sorted().joinToString(",").ifEmpty { null },
+            "federation_forward_order" to federation.order,
             "oprf_key" to secret(oprfKey),
             "oprf_key_id" to oprfKeyId,
             "oprf_token_sha256" to hex(oprfTokenHashes),
@@ -436,7 +437,9 @@ data class ServerConfig(
                 forward = list("federation_forward").toSet(),
                 forwardAnchors = list("federation_forward_anchors").map { httpsUrl("federation_forward_anchors", it) },
                 share = list("federation_share").toSet(),
+                order = str("federation_forward_order") ?: FederationSettings.ORDER_LOCAL,
             )
+            require(federation.order in FederationSettings.ORDERS) { "federation_forward_order must be one of ${FederationSettings.ORDERS.joinToString()}" }
             for ((key, names) in listOf("federation_forward" to federation.forward, "federation_share" to federation.share)) {
                 val unknown = names - FORWARDABLE_FEATURES
                 require(unknown.isEmpty()) { "$key lists ${unknown.joinToString()}; only ${FORWARDABLE_FEATURES.joinToString()} can be forwarded" }
@@ -557,7 +560,15 @@ data class FederationSettings(
     val forwardAnchors: List<String> = emptyList(),
     /** Features answered for other federation members, here or through a subordinate. */
     val share: Set<String> = emptySet(),
+    /** Whether a feature enabled here is answered here first ([ORDER_LOCAL]) or shared among members first ([ORDER_FEDERATION]). */
+    val order: String = ORDER_LOCAL,
 ) {
     /** The superiors forwarded requests go to, in order. */
     val anchors: List<String> get() = forwardAnchors.ifEmpty { authorityHints }
+
+    companion object {
+        const val ORDER_LOCAL = "local"
+        const val ORDER_FEDERATION = "federation"
+        val ORDERS = listOf(ORDER_LOCAL, ORDER_FEDERATION)
+    }
 }

@@ -24,6 +24,9 @@ internal suspend fun ApplicationCall.respondError(status: HttpStatusCode, error:
 /** The federation member a signed request came from (DESIGN 4.2), set before the feature's own route runs. */
 internal val FederatedCaller = AttributeKey<FederationForwarder.Caller>("diw.federatedCaller")
 
+/** A member's answer this server relays or an assignment it makes, for the signed answer header (DESIGN 4.2). */
+internal val FederationAnswer = AttributeKey<FeatureReply>("diw.federationAnswer")
+
 /** The body hash a member signed; the body is checked against it when the route reads it. */
 internal val SignedBodyHash = AttributeKey<String>("diw.signedBodyHash")
 

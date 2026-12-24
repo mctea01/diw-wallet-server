@@ -12,6 +12,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -236,23 +237,37 @@ class IntegrityHostTest {
             "data_dir" to kotlin.io.path.createTempDirectory("diw-leaf").toString(),
             "federation_authority_hints" to anchorUrl, "federation_forward_anchors" to "$deadUrl,$anchorUrl", "federation_forward" to "play-integrity",
         )))
+        // Has the feature too and lets the federation share requests first, so the anchor may assign some back to it.
+        val sharerUrl = url()
+        val sharer = Server(ServerConfig.from(settings(mapOf(
+            "public_url" to sharerUrl, "features" to "play-integrity,federation", "federation_authority_hints" to anchorUrl,
+            "federation_forward" to "play-integrity", "federation_forward_order" to "federation",
+        ))))
         val subordinates = java.io.File(kotlin.io.path.createTempDirectory("diw-anchor").toFile(), "subordinates.json")
         subordinates.writeText(buildJsonObject {
             put("subordinates", kotlinx.serialization.json.JsonArray(listOf(
                 Federation.enrolment(leafUrl, listOf(leaf.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)),
                 Federation.enrolment(providerUrl, listOf(provider.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)),
+                Federation.enrolment(sharerUrl, listOf(sharer.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)),
             )))
         }.toString())
         val anchor = Server(ServerConfig.from(mapOf(
             "public_url" to anchorUrl, "features" to "relay,federation", "data_dir" to subordinates.parent,
             "federation_subordinates_file" to subordinates.path, "federation_share" to "play-integrity",
+            "federation_forward_order" to "federation",
         )))
         // Falls back to itself: has the feature, forwards it first, and its only anchor is unreachable.
         val alone = Server(ServerConfig.from(settings(mapOf(
             "federation_authority_hints" to deadUrl, "features" to "play-integrity,federation", "federation_forward" to "play-integrity",
+            "federation_forward_order" to "federation",
         ))))
         val aloneUrl = url()
-        val engines = listOf(anchor to anchorUrl, leaf to leafUrl, provider to providerUrl, alone to aloneUrl).map { (s, u) ->
+        // The default order: a feature enabled here is answered here without asking anyone.
+        val nearby = Server(ServerConfig.from(settings(mapOf(
+            "federation_authority_hints" to deadUrl, "features" to "play-integrity,federation", "federation_forward" to "play-integrity",
+        ))))
+        val nearbyUrl = url()
+        val engines = listOf(anchor to anchorUrl, leaf to leafUrl, provider to providerUrl, alone to aloneUrl, sharer to sharerUrl, nearby to nearbyUrl).map { (s, u) ->
             io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, port = io.ktor.http.Url(u).port, host = "127.0.0.1") { module(s) }.start(wait = false)
         }
         val http = io.ktor.client.HttpClient(io.ktor.client.engine.java.Java)
@@ -271,6 +286,47 @@ class IntegrityHostTest {
             val opened = decode(leafUrl, "Bearer $token")
             assertEquals(HttpStatusCode.OK, opened.status, opened.bodyAsText())
             assertNull(opened.headers[Forwardable.FALLBACK_HEADER])
+
+            // The leaf checked the anchor's signed answer and signs its own: the provider produced it, and the anchor's
+            // answer carries the provider's signed answer with the anchor's Subordinate Statement about the provider.
+            suspend fun answer(compact: String?, keys: List<kotlinx.serialization.json.JsonObject>): kotlinx.serialization.json.JsonObject {
+                val parsed = diw.wallet.core.jose.Jws.parse(compact!!)
+                assertEquals(FederationForwarder.ANSWER_TYPE, parsed.typ)
+                assertTrue(keys.any { runCatching { parsed.verify(diw.wallet.core.jose.VerificationKey.fromJwk(it)) }.isSuccess })
+                return parsed.payload
+            }
+            val signedByLeaf = answer(opened.headers[Forwardable.RESPONSE_HEADER], listOf(leaf.federation!!.publicJwk))
+            assertEquals(providerUrl, signedByLeaf["src"]!!.jsonPrimitive.content)
+            assertEquals(200, signedByLeaf["sts"]!!.jsonPrimitive.content.toInt())
+            assertEquals(bodyHash(opened.bodyAsText().encodeToByteArray()), signedByLeaf["bsh"]!!.jsonPrimitive.content)
+            val byAnchor = answer(signedByLeaf["via"]!!.jsonObject["response"]!!.jsonPrimitive.content, listOf(anchor.federation!!.publicJwk))
+            assertEquals(leafUrl, byAnchor["aud"]!!.jsonPrimitive.content)
+            val statement = diw.wallet.core.jose.Jws.parse(byAnchor["via"]!!.jsonObject["statement"]!!.jsonPrimitive.content).payload
+            assertEquals(providerUrl, statement["sub"]!!.jsonPrimitive.content)
+            val byProvider = answer(byAnchor["via"]!!.jsonObject["response"]!!.jsonPrimitive.content, listOf(provider.federation!!.publicJwk))
+            assertEquals(anchorUrl, byProvider["aud"]!!.jsonPrimitive.content)
+
+            // Shared in turn between the provider and the member asking: an assignment back is answered there directly.
+            val sources = (1..2).map {
+                val r = decode(sharerUrl, "Bearer $token")
+                assertEquals(HttpStatusCode.OK, r.status, r.bodyAsText())
+                assertNull(r.headers[Forwardable.FALLBACK_HEADER])
+                answer(r.headers[Forwardable.RESPONSE_HEADER], listOf(sharer.federation!!.publicJwk))["src"]!!.jsonPrimitive.content
+            }
+            assertEquals(setOf(sharerUrl, providerUrl), sources.toSet())
+
+            // /info tells what the federation offers through this server.
+            val info = Json.parseToJsonElement(http.get("$leafUrl/info").bodyAsText()).jsonObject["federation"]!!.jsonObject
+            val capabilities = info["capabilities"]!!.jsonObject
+            assertTrue("play-integrity" in capabilities["available"].toString())
+            assertEquals("[]", capabilities["local"].toString())
+            val viaAnchor = capabilities["members"]!!.jsonArray.map { it.jsonObject }.first { it["entityId"]!!.jsonPrimitive.content == anchorUrl }
+            assertEquals("superior", viaAnchor["role"]!!.jsonPrimitive.content)
+            assertTrue("play-integrity" in viaAnchor["features"].toString())
+
+            val near = decode(nearbyUrl, "Bearer $token")
+            assertEquals(HttpStatusCode.OK, near.status, near.bodyAsText())
+            assertNull(near.headers[Forwardable.FALLBACK_HEADER])
 
             // The provider still wants its own token from wallets, and refuses requests no member signed.
             assertEquals(HttpStatusCode.Unauthorized, decode(providerUrl, null).status)
