@@ -109,24 +109,32 @@
 7. 錢包：在「OpenID Federation 信任錨點」加入 `https://diw.example.org`，與 `diw-server federation-enroll https://diw.example.org` 印出的指紋比對後加入。之後加入輕量主機時，錢包會沿聯盟確認，不必逐字比對根憑證指紋。
 8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失或更換時，每個錢包都要重新加入 Trust Anchor。
 
-之後搬到 Cloud Run：
+另一種做法是 VPS 一直當 `diw.example.org`：把輕量主機的設定直接改成這個網址並加上 `DIW_FEDERATION_SUBORDINATES_FILE`，同一個執行個體就是 Trust Anchor，不必另開 `diw-anchor`；全功能服務改當下級，替 VPS 做跑不動的運算（見 5.2）。
+
+要把 Trust Anchor 搬到 Cloud Run 時：
 
 1. 把 `federation.pem` 的內容放進全功能服務設定的 `DIW_FEDERATION_KEY_PEM`（secret），`subordinates.json` 以另一個 secret 掛載並以 `DIW_FEDERATION_SUBORDINATES_FILE` 指向它；`DIW_PUBLIC_URL` 維持 `https://diw.example.org`。
 2. Cloud Run 綁定自訂網域 `diw.example.org`，確認 `https://diw.example.org/.well-known/openid-federation` 由新服務回應後，再把 DNS 改過去。
 3. 停掉 VPS 上的 `diw-anchor`，從 Caddyfile 移除該站台。Entity Identifier 與金鑰都沒變，錢包與下級不必重新設定。
 4. 之後每次修改下級清單都要更新該 secret 並部署新版本。
 
-### 5.2 聯盟內轉送 Play Integrity 與 OPRF
+### 5.2 聯盟內轉送功能
 
-聯盟成員可以把自己沒有的功能轉給錨點，由錨點分派給提供該功能的成員（設計見 [DESIGN.md](DESIGN.md) 4.2）。只有 `play-integrity` 與 `oprf` 可以轉送。以 5.1 的例子，Play Integrity 的金鑰只放在全功能服務端：
+聯盟成員可以把自己沒有的功能轉給其他成員（設計見 [DESIGN.md](DESIGN.md) 4.2）。可轉送的有 `play-integrity`、`oprf`、`zkpassport`（證明工作）與 `bonds-age`（年齡查驗）；zkTLS、網頁查驗端、中繼、轉送信箱與行動自然人憑證綁定這台服務端的金鑰或帳號，不轉送。
 
-- 提供者（全功能服務端，`play-integrity` 已設定）：加 `DIW_FEDERATION_SHARE=play-integrity`，並在錨點登錄為下級。它仍照自己的權杖規則服務自己的錢包。
-- 錨點：加 `DIW_FEDERATION_SHARE=play-integrity`。錨點自己沒有這個功能時，會轉給 Entity Configuration 宣告分享它的下級。
-- 其他成員（例如輕量主機）：加 `DIW_FEDERATION_FORWARD=play-integrity`，錢包用的權杖照舊設在 `DIW_PLAY_INTEGRITY_TOKEN_SHA256`（或沿用 `DIW_ZKTLS_TOKEN_SHA256`），也可以開 `DIW_PLAY_INTEGRITY_PUBLIC`。不必設定 Play Integrity 的三個 secret。`/info` 會列出 `play-integrity` 與提供者的金鑰雜湊，錢包不必改設定。
+範例：常駐的 VPS 就是 `https://diw.example.org`（Trust Anchor，錢包設定的服務端），Cloud Run（`https://run.example.org`）當下級，替 VPS 做它跑不動的證明與驗證：
+
+- VPS：`DIW_FEATURES` 含 `federation` 與它自己跑得動的功能（`relay,zktls,oprf,play-integrity,oid4vp,federation` 等），`DIW_FEDERATION_SUBORDINATES_FILE` 登錄 Cloud Run，`DIW_FEDERATION_FORWARD=zkpassport,bonds-age`。錢包用的權杖照舊設在 VPS（`DIW_ZKPASSPORT_TOKEN_SHA256` 等），VPS 核對後才轉送。
+- Cloud Run：`DIW_FEATURES` 含 `federation,zkpassport,bonds-age`（要在服務端驗證年齡證明時再加 `DIW_BONDS_AGE_VERIFY=true`），`DIW_FEDERATION_AUTHORITY_HINTS=https://diw.example.org`，`DIW_FEDERATION_SHARE=zkpassport,bonds-age`。它的 `DIW_ZKPASSPORT_TOKEN_SHA256` 可以設一個只有自己知道的權杖：VPS 轉來的請求以聯盟簽章授權，不用權杖。
+- Cloud Run 縮到 0 時，第一次請求要等它啟動；`maxScale` 維持 1，工作與工作階段才會留在同一個執行個體。
+- VPS 的 `/info` 會列出 `zkpassport`、`bonds-age`，錢包不必改設定。Bonds 年齡查驗的 `responseUrl` 是 Cloud Run 的網址，持有人的手機直接送到那裡。
+
+Play Integrity 與 OPRF 也可以這樣轉，另外還有：
+
 - 替代錨點：`DIW_FEDERATION_FORWARD_ANCHORS=https://diw.example.org,https://backup.example.org` 依序嘗試，前一個連不上就換下一個；每個錨點都要把這台服務端登錄為下級。
-- 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有錨點都沒回應就由它自己解開，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。
+- 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有成員都沒回應就由它自己回應，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。zkPassport 與 Bonds 年齡查驗沒有這個退路。
 
-服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。錨點與提供者看得到轉送的權杖與結果，看不到錢包的位址。
+服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。轉送經過的成員看得到請求與結果（zkPassport 證明工作包含 SOD 與 DG1），看不到錢包的位址；只和自己信任的服務端組成聯盟。
 
 不想讓 Trust Anchor 跟著某台服務端，也可以用一個專給聯盟的網域（例如 `federation.example.org`）長期放在常駐主機上，全功能服務端與輕量主機都當它的下級。
 

@@ -24,7 +24,7 @@
 | `bonds-age` | 與 Bonds 查驗網站相同的年齡查驗 API |
 | `verifier` | 網頁查驗端：查驗錢包支援的全部證件（含護照衍生憑證的被動驗證與 Bonds 的戶籍、所得、勞保問答），可掃描 QR Code、直接開啟本錢包或官方 App，或以瀏覽器數位憑證 API 出示；`verifier_zk` 另驗 zkPDF 與 zkPassport 零知識證明，並可在瀏覽器以 WebAssembly 再驗一次 |
 | `twfido` | 以這台服務端的 SP 帳號做行動自然人憑證簽署 |
-| `federation` | OpenID Federation：讓錢包以 Trust Anchor 自動確認這台服務端；成員之間可轉送 Play Integrity 與 OPRF（替代錨點、暫時自行回應） |
+| `federation` | OpenID Federation：讓錢包以 Trust Anchor 自動確認這台服務端；成員之間可轉送 Play Integrity、OPRF、zkPassport 證明與 Bonds 年齡查驗（替代錨點、暫時自行回應） |
 | `oprf` | zkPassport 加鹽唯一識別碼的本專案 OPRF |
 | `play-integrity` | 替錢包解開 Play Integrity 權杖，供 zkPassport 人臉比對的平台完整性等級 |
 | `oid4vp` | 手機當查驗方做線上查驗時的轉送信箱 |

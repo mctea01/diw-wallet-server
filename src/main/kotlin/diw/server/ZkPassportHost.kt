@@ -294,7 +294,8 @@ private class Caller(val seal: ZkPassportPairing.Seal?) {
 fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, pairing: ZkPassportPairing?, scope: CoroutineScope) {
     suspend fun ApplicationCall.caller(): Caller? {
         val header = request.header("Authorization")
-        if (bearerMatches(header, tokenHashes)) return Caller(null)
+        // A federation member's signed request, checked before the route (DESIGN 4.2), is the owner's.
+        if (attributes.contains(FederatedCaller) || bearerMatches(header, tokenHashes)) return Caller(null)
         if (pairing != null && ZkPassportPairing.privateAddress(request.local.remoteAddress)) {
             pairing.authorize(header, request.httpMethod.value, request.path())?.let { return Caller(it) }
         }

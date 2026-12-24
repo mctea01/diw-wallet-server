@@ -97,12 +97,12 @@ object ConfigKeys {
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
             ConfigKey(
                 "federation_forward", null,
-                "Features wallets use here that are answered through the superiors first (play-integrity, oprf); answered here only when no superior answers and the feature is enabled here.",
+                "Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them, then the superiors. Play Integrity and OPRF are answered here only when no member answers and the feature is enabled here.",
             ),
             ConfigKey("federation_forward_anchors", null, "Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor."),
             ConfigKey(
                 "federation_share", null,
-                "Features answered for other federation members (subordinates and superiors), here or, on a superior, through a subordinate that shares them: play-integrity, oprf.",
+                "Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age.",
             ),
         ),
         "Project OPRF for zkPassport salted identifiers (features=oprf)" to listOf(

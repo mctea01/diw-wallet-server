@@ -253,7 +253,7 @@ data class ServerConfig(
         const val FEATURE_OID4VP = "oid4vp"
         const val FEATURE_PLAY_INTEGRITY = "play-integrity"
         /** Features whose stateless endpoints federation members can answer for each other (DESIGN 3.13). */
-        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF)
+        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF, FEATURE_ZKPASSPORT, FEATURE_BONDS_AGE)
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
             FEATURE_ZKPASSPORT, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
@@ -444,8 +444,8 @@ data class ServerConfig(
             }
             if (FEATURE_FEDERATION in features) {
                 federation.subordinatesFile?.let { require(it.isFile) { "federation_subordinates_file not found: ${it.path}" } }
-                require(federation.forward.isEmpty() || federation.anchors.isNotEmpty()) {
-                    "federation_forward needs federation_forward_anchors or federation_authority_hints"
+                require(federation.forward.isEmpty() || federation.anchors.isNotEmpty() || federation.subordinatesFile != null) {
+                    "federation_forward needs superiors (federation_forward_anchors or federation_authority_hints) or subordinates (federation_subordinates_file)"
                 }
             }
             return ServerConfig(

@@ -13,7 +13,6 @@ import diw.wallet.core.zk.OpenAcAgeVerifier
 import diw.wallet.core.zk.OpenAcProfile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.plugins.origin
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -206,7 +205,7 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
         val z = body["z"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() ?: 0 } ?: newest
         if (z !in 1..newest) return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "z is 1 to $newest")
         val max = if (relay) z else service.serverMaxPackageVersion
-        when (val created = service.create(source, age, body.str("purpose").orEmpty(), relay, call.request.origin.remoteAddress, max)) {
+        when (val created = service.create(source, age, body.str("purpose").orEmpty(), relay, call.clientKey(), max)) {
             is BondsAge.Created.Refused -> call.respondError(created.status, created.error, created.description)
             is BondsAge.Created.Ok -> {
                 val s = created.session

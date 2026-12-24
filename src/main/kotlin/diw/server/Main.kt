@@ -211,12 +211,24 @@ class Server(
         ?.takeIf { config.federation.forward.isNotEmpty() || config.federation.share.isNotEmpty() }
         ?.let { FederationForwarder(config, it) }
 
+    /** Forwardable features this server runs on their own routes (DESIGN 4.2). */
+    val ownRouteFeatures: Set<String> get() = buildSet {
+        if (zkPassport != null) add(ServerConfig.FEATURE_ZKPASSPORT)
+        if (bondsAge != null) add(ServerConfig.FEATURE_BONDS_AGE)
+    }
+
+    /** This server's own `/info` block of a forwardable [feature]; null without one. */
+    fun localInfo(feature: String): JsonObject? = when (feature) {
+        ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", zkPassportPairing != null) } }
+        else -> localFeatures[feature]?.info()
+    }
+
     /**
-     * The `/info` block of a forwardable [feature]: the superiors' for a feature in federation_forward (so every member
-     * publishes the same key), otherwise or when none answers this server's own.
+     * The `/info` block of a forwardable [feature]: the federation's for a feature in federation_forward (so every
+     * member publishes the same key), otherwise or when no member answers this server's own.
      */
     suspend fun featureInfo(feature: String): JsonObject? {
-        val own = localFeatures[feature]?.info()
+        val own = localInfo(feature)
         val f = forwarder ?: return own
         return if (feature in config.federation.forward) f.infoBlock(feature) ?: own else own
     }
@@ -434,6 +446,7 @@ class Server(
 
 fun Application.module(server: Server) {
     if (server.config.trustForwarded) install(XForwardedHeaders)
+    federationIntercept(server)
     install(WebSockets) {
         maxFrameSize = server.config.relay.maxFrame.toLong() + 1024
         pingPeriod = 20.seconds
@@ -452,7 +465,7 @@ fun Application.module(server: Server) {
                 put("publicUrl", server.config.publicUrl)
                 // Forwarded features count as offered once a superior (or this server) publishes their block.
                 val blocks = Forwardable.infoKeys.keys.associateWith { server.featureInfo(it) }
-                val offered = server.config.features + server.config.federation.forward.filter { blocks[it] != null }
+                val offered = server.config.features + server.config.federation.forward.filter { it !in Forwardable.infoKeys || blocks[it] != null }
                 putJsonArray("features") { offered.sorted().forEach { add(JsonPrimitive(it)) } }
                 putJsonArray("native") { server.nativeBackends.forEach { add(JsonPrimitive(it)) } }
                 server.nativeVariant?.let { put("nativeVariant", it) }
@@ -481,9 +494,10 @@ fun Application.module(server: Server) {
                     })
                 }
                 // Whether this server can prove zkPassport requests for its owner's wallet (DESIGN 3.9).
-                server.zkPassport?.let {
+                blocks[ServerConfig.FEATURE_ZKPASSPORT]?.let { block ->
                     put("zkpassport", buildJsonObject {
-                        put("available", it.isAvailable)
+                        block["available"]?.let { put("available", it) }
+                        // Pairing is this server's own (diw-server prover); it is never forwarded.
                         put("pairing", server.zkPassportPairing != null)
                     })
                 }
