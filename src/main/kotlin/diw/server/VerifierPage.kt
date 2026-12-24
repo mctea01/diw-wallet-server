@@ -332,6 +332,15 @@ function endSession(ns, s){
 }
 function endCurrent(){ if (session) endSession(api, session); session = null; }
 window.addEventListener('pagehide', function(){ endCurrent(); });
+// A page restored from the back-forward cache had its session ended on pagehide: back to the request form.
+window.addEventListener('pageshow', function(e){
+  if (!e.persisted || session) return;
+  if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; }
+  if (!$('wait').hidden || !$('dcwait').hidden) {
+    attempts++; clearTimeout(timer); progress('');
+    var err = $('askError'); err.textContent = '離開頁面時已結束上一次查驗，請重新建立'; err.hidden = false; show('ask');
+  }
+});
 function fail(e){ var err = $('askError'); err.textContent = '無法建立查驗：' + e.message; err.hidden = false; show('ask'); }
 $('start').addEventListener('click',function(){
   $('askError').hidden = true;
@@ -385,6 +394,7 @@ function waitLinks(){
   show('wait');
 }
 function setQr(id){
+  if (!session) return;
   qrLink = id;
   Array.prototype.forEach.call($('qrTabs').children, function(b, i){
     var l = session.links.filter(function(x){return x.url.indexOf('intent:') !== 0;})[i];
