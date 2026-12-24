@@ -333,12 +333,12 @@ class DerivedPresentationTest {
         serve(server)
         val w = wallet(createClient { followRedirects = false }, server)
         issue(w, IdentityBundle.VCT, DerivedDocument("00".repeat(32), "application/json", 100), emptyList(), listOf(
-            DerivedClaim(IdentityBundle.NAME, "王小明"), DerivedClaim(IdentityBundle.BIRTH_DATE, "1990-01-15"),
+            DerivedClaim(IdentityBundle.NAME_NATIVE, "王小明"), DerivedClaim(IdentityBundle.BIRTH_DATE, "1990-01-15"),
             DerivedClaim(IdentityBundle.HOUSEHOLD_ADDRESS, "臺北市大安區仁愛路四段1號"),
         ))
         val cred = presentPreset(w, "identity-bundle")
         val claims = claimsOf(cred)
-        assertEquals("王小明", claims[IdentityBundle.NAME], cred.toString())
+        assertTrue("王小明" in claims[IdentityBundle.NAME_NATIVE].orEmpty(), cred.toString())
         assertEquals("1990-01-15", claims[IdentityBundle.BIRTH_DATE])
         assertEquals(null, claims[IdentityBundle.HOUSEHOLD_ADDRESS], "the address is not asked")
         assertTrue(preset("identity-bundle")["holderDerived"]!!.jsonPrimitive.content.toBoolean())

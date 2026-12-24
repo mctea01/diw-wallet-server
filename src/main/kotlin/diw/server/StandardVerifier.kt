@@ -212,10 +212,13 @@ object VerifierPresets {
 
     /** Who the holder is: the name (in the holder's script or as in a travel document), birth date and national ID number, as many as the bundle has. */
     private fun identity() = with(IdentityBundle) {
+        // Names are kept by script: a holder whose documents use only Latin letters has no native name, and the
+        // reverse; ask for both and fall back to either.
         derived(IdentityBundle.VCT, listOf(
-            listOf(NAME, BIRTH_DATE, NATIONAL_ID_NUMBER), listOf(FULL_NAME, BIRTH_DATE, NATIONAL_ID_NUMBER),
-            listOf(NAME, BIRTH_DATE), listOf(FULL_NAME, BIRTH_DATE),
-            listOf(NAME), listOf(FULL_NAME),
+            listOf(NAME_NATIVE, NAME_LATIN, BIRTH_DATE, NATIONAL_ID_NUMBER),
+            listOf(NAME_NATIVE, BIRTH_DATE, NATIONAL_ID_NUMBER), listOf(NAME_LATIN, BIRTH_DATE, NATIONAL_ID_NUMBER),
+            listOf(NAME_NATIVE, NAME_LATIN, BIRTH_DATE), listOf(NAME_NATIVE, BIRTH_DATE), listOf(NAME_LATIN, BIRTH_DATE),
+            listOf(NAME_NATIVE), listOf(NAME_LATIN),
         ))
     }
 
