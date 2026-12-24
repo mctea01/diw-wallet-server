@@ -26,6 +26,8 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -170,6 +172,7 @@ class FederationForwarder(
     private val superiors = (config.federation.anchors + config.federation.authorityHints).toSet()
     private val configurations = ConcurrentHashMap<String, Pair<Long, EntityStatement>>()
     private val infos = ConcurrentHashMap<String, Pair<Long, JsonObject>>()
+    private val failures = ConcurrentHashMap<String, Long>()
     private val seen = HashMap<String, Long>()
     private val random = SecureRandom()
 
@@ -191,8 +194,10 @@ class FederationForwarder(
      */
     suspend fun route(feature: String, method: HttpMethod, path: String, body: String?, caller: Caller): FeatureReply? {
         if (caller.hop >= MAX_HOPS) return null
-        for (sub in providers(feature, caller.entityId)) {
-            send(sub, method, path, body, caller.client, caller.hop + 1)?.let { return it }
+        // Each subordinate is checked just before it is tried, so a healthy provider answers without waiting for others.
+        for (sub in federation.subordinates()) {
+            if (sub.entityId == caller.entityId || sub.entityId == federation.entityId || !shares(sub, feature)) continue
+            send(sub.entityId, method, path, body, caller.client, caller.hop + 1)?.let { return it }
         }
         if (feature !in config.federation.forward) return null
         return upward(method, path, body, caller.client, caller.hop + 1, except = caller.entityId)
@@ -243,28 +248,30 @@ class FederationForwarder(
         return configuration(entityId)?.jwks
     }
 
-    /** The subordinates whose Entity Configuration shares [feature], in the order of the subordinates file. */
-    private suspend fun providers(feature: String, except: String): List<String> = federation.subordinates()
-        .filter { it.entityId != except && it.entityId != federation.entityId }
-        .filter { s ->
-            val ec = configuration(s.entityId) ?: return@filter false
-            // Its configuration must verify with a key the operator enrolled, not only with the keys it lists itself.
-            val enrolled = (s.jwks["keys"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-            if (runCatching { ec.verifyWith(enrolled) }.isFailure) return@filter false
-            val shared = (ec.metadata[Federation.SERVER_TYPE] as? JsonObject)?.get("shared_features") as? JsonArray
-            shared.orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == feature }
-        }
-        .map { it.entityId }
+    /** Whether [sub]'s Entity Configuration, verified with the keys the operator enrolled, shares [feature]. */
+    private suspend fun shares(sub: Subordinate, feature: String): Boolean {
+        val ec = configuration(sub.entityId) ?: return false
+        // Its configuration must verify with a key the operator enrolled, not only with the keys it lists itself.
+        val enrolled = (sub.jwks["keys"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        if (runCatching { ec.verifyWith(enrolled) }.isFailure) return false
+        val shared = (ec.metadata[Federation.SERVER_TYPE] as? JsonObject)?.get("shared_features") as? JsonArray
+        return shared.orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == feature }
+    }
 
-    /** [entityId]'s verified Entity Configuration, kept until it expires or for an hour. */
+    /** [entityId]'s verified Entity Configuration, kept until it expires or for an hour; a failure is kept a minute. */
     private suspend fun configuration(entityId: String): EntityStatement? {
         val now = clock.now().epochSeconds
         configurations[entityId]?.takeIf { now - it.first < CONFIGURATION_SECONDS && it.second.exp > now }?.let { return it.second }
+        failures[entityId]?.takeIf { now - it < FAILURE_SECONDS }?.let { return null }
         return try {
-            resolver.configuration(entityId).also { it.checkTime(now, SKEW); configurations[entityId] = now to it }
+            withTimeout(CONFIGURATION_TIMEOUT_MS) { resolver.configuration(entityId) }
+                .also { it.checkTime(now, SKEW); configurations[entityId] = now to it; failures.remove(entityId) }
         } catch (e: CancellationException) {
-            throw e
+            if (e !is TimeoutCancellationException) throw e
+            failures[entityId] = now
+            null
         } catch (e: Exception) {
+            failures[entityId] = now
             null
         }
     }
@@ -335,6 +342,8 @@ class FederationForwarder(
         private const val SKEW = 30L
         private const val INFO_SECONDS = 600L
         private const val CONFIGURATION_SECONDS = 3600L
+        private const val FAILURE_SECONDS = 60L
+        private const val CONFIGURATION_TIMEOUT_MS = 3_000L
 
         private fun sha256(text: String) = MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray())
         private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
