@@ -95,6 +95,15 @@ object ConfigKeys {
             ConfigKey("federation_key_pem", null, "The federation key PEM inline (a platform secret); wins over the file.", secret = true),
             ConfigKey("federation_subordinates_file", null, "JSON file of subordinate entities; makes this server an intermediate or Trust Anchor (fetch and list endpoints)."),
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
+            ConfigKey(
+                "federation_forward", null,
+                "Features wallets use here that are answered through the superiors first (play-integrity, oprf); answered here only when no superior answers and the feature is enabled here.",
+            ),
+            ConfigKey("federation_forward_anchors", null, "Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor."),
+            ConfigKey(
+                "federation_share", null,
+                "Features answered for other federation members (subordinates and superiors), here or, on a superior, through a subordinate that shares them: play-integrity, oprf.",
+            ),
         ),
         "Project OPRF for zkPassport salted identifiers (features=oprf)" to listOf(
             ConfigKey("oprf_key", null, "OPRF key, a BabyJubJub scalar (diw-server oprf-keygen prints one); required with oprf.", secret = true),

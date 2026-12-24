@@ -9,6 +9,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -212,5 +213,81 @@ class IntegrityHostTest {
         val other = decode(payload(packageName = "other.app", at = Clock.System.now()))
         assertEquals(HttpStatusCode.BadRequest, other.status)
         assertTrue("integrity_package" in other.bodyAsText())
+    }
+
+    /**
+     * Federation forwarding (DESIGN 3.13): a member without Play Integrity sends its wallet's request to its anchors in
+     * order (the first unreachable), the anchor routes it to the subordinate that shares the feature, and a member that
+     * has the feature itself answers on its own when no anchor answers.
+     */
+    @Test
+    fun membersForwardPlayIntegrityThroughTheAnchor() = runBlocking<Unit> {
+        fun url() = "http://127.0.0.1:" + java.net.ServerSocket(0).use { it.localPort }
+        val anchorUrl = url()
+        val leafUrl = url()
+        val providerUrl = url()
+        val deadUrl = url()
+        val provider = Server(ServerConfig.from(settings(mapOf(
+            "public_url" to providerUrl, "features" to "play-integrity,federation",
+            "federation_authority_hints" to anchorUrl, "federation_share" to "play-integrity",
+        ))))
+        val leaf = Server(ServerConfig.from(mapOf(
+            "public_url" to leafUrl, "features" to "relay,federation", "play_integrity_token_sha256" to tokenHash,
+            "data_dir" to kotlin.io.path.createTempDirectory("diw-leaf").toString(),
+            "federation_authority_hints" to anchorUrl, "federation_forward_anchors" to "$deadUrl,$anchorUrl", "federation_forward" to "play-integrity",
+        )))
+        val subordinates = java.io.File(kotlin.io.path.createTempDirectory("diw-anchor").toFile(), "subordinates.json")
+        subordinates.writeText(buildJsonObject {
+            put("subordinates", kotlinx.serialization.json.JsonArray(listOf(
+                Federation.enrolment(leafUrl, listOf(leaf.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)),
+                Federation.enrolment(providerUrl, listOf(provider.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)),
+            )))
+        }.toString())
+        val anchor = Server(ServerConfig.from(mapOf(
+            "public_url" to anchorUrl, "features" to "relay,federation", "data_dir" to subordinates.parent,
+            "federation_subordinates_file" to subordinates.path, "federation_share" to "play-integrity",
+        )))
+        // Falls back to itself: has the feature, forwards it first, and its only anchor is unreachable.
+        val alone = Server(ServerConfig.from(settings(mapOf(
+            "federation_authority_hints" to deadUrl, "features" to "play-integrity,federation", "federation_forward" to "play-integrity",
+        ))))
+        val aloneUrl = url()
+        val engines = listOf(anchor to anchorUrl, leaf to leafUrl, provider to providerUrl, alone to aloneUrl).map { (s, u) ->
+            io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, port = io.ktor.http.Url(u).port, host = "127.0.0.1") { module(s) }.start(wait = false)
+        }
+        val http = io.ktor.client.HttpClient(io.ktor.client.engine.java.Java)
+        try {
+            val body = { buildJsonObject { put("token", jwe(jws(payload(at = Clock.System.now())))) }.toString() }
+            suspend fun decode(base: String, auth: String?, extra: Pair<String, String>? = null) = http.post("$base/integrity/v1/decode") {
+                auth?.let { header("Authorization", it) }
+                extra?.let { header(it.first, it.second) }
+                contentType(ContentType.Application.Json)
+                setBody(body())
+            }
+            assertEquals(HttpStatusCode.Unauthorized, http.get("$leafUrl/integrity/v1/config").status)
+            val config = http.get("$leafUrl/integrity/v1/config") { header("Authorization", "Bearer $token") }
+            assertEquals(HttpStatusCode.OK, config.status, config.bodyAsText())
+            assertEquals("123456789012", Json.parseToJsonElement(config.bodyAsText()).jsonObject["cloud_project"]!!.jsonPrimitive.content)
+            val opened = decode(leafUrl, "Bearer $token")
+            assertEquals(HttpStatusCode.OK, opened.status, opened.bodyAsText())
+            assertNull(opened.headers[Forwardable.FALLBACK_HEADER])
+
+            // The provider still wants its own token from wallets, and refuses requests no member signed.
+            assertEquals(HttpStatusCode.Unauthorized, decode(providerUrl, null).status)
+            assertEquals(HttpStatusCode.Unauthorized, decode(providerUrl, null, Forwardable.HEADER to jws("{}")).status)
+
+            val local = decode(aloneUrl, "Bearer $token")
+            assertEquals(HttpStatusCode.OK, local.status, local.bodyAsText())
+            assertEquals("local", local.headers[Forwardable.FALLBACK_HEADER])
+
+            // Without the anchor and without the feature itself, the member says so.
+            engines.first().stop(100, 500)
+            val unavailable = decode(leafUrl, "Bearer $token")
+            assertEquals(HttpStatusCode.ServiceUnavailable, unavailable.status)
+            assertTrue("federation_unavailable" in unavailable.bodyAsText())
+        } finally {
+            http.close()
+            engines.forEach { runCatching { it.stop(100, 500) } }
+        }
     }
 }

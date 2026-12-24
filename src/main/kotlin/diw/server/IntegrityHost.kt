@@ -2,13 +2,6 @@ package diw.server
 
 import diw.wallet.core.util.DiwJson
 import diw.wallet.core.zk.native.bindings.zkpassportIntegrityKeyHash
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.ApplicationCall
-import io.ktor.server.plugins.origin
-import io.ktor.server.request.header
-import io.ktor.server.routing.Route
-import io.ktor.server.routing.get
-import io.ktor.server.routing.post
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -171,38 +164,6 @@ class IntegrityHost(
         private fun coordinate(n: BigInteger): ByteArray {
             val bytes = n.toByteArray().dropWhile { it == 0.toByte() }.toByteArray()
             return ByteArray(32 - bytes.size) + bytes
-        }
-    }
-}
-
-fun Route.integrityRoutes(host: IntegrityHost, tokenHashes: List<ByteArray>, public: Boolean = false) {
-    // Public mode lets any wallet in; decode still takes only tokens for the configured package, within the limits.
-    fun ApplicationCall.allowed() = public || bearerMatches(request.header("Authorization"), tokenHashes)
-    get("/integrity/v1/config") {
-        if (!call.allowed()) {
-            call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
-            return@get
-        }
-        call.respondJson(host.config())
-    }
-    post("/integrity/v1/decode") {
-        if (!call.allowed()) {
-            call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
-            return@post
-        }
-        val o = call.receiveLimited(16 shl 10)?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
-        val token = (o?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-        if (token == null) {
-            call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-            return@post
-        }
-        if (!host.admit(call.request.origin.remoteAddress)) {
-            call.respondError(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-            return@post
-        }
-        when (val answer = host.decode(token)) {
-            is IntegrityHost.Answer.Ok -> call.respondJson(answer.body)
-            is IntegrityHost.Answer.Invalid -> call.respondError(HttpStatusCode.BadRequest, answer.code, "The integrity token was not accepted")
         }
     }
 }

@@ -5,16 +5,9 @@ import diw.wallet.core.zk.native.bindings.ZkException
 import diw.wallet.core.zk.native.bindings.nativeInfo
 import diw.wallet.core.zk.native.bindings.oprfEvaluate
 import diw.wallet.core.zk.native.bindings.oprfPublicKey
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.plugins.origin
-import io.ktor.server.request.header
-import io.ktor.server.routing.Route
-import io.ktor.server.routing.get
-import io.ktor.server.routing.post
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.math.BigInteger
@@ -96,40 +89,6 @@ class OprfHost(
                 val n = BigInteger(1, ByteArray(31).also(random::nextBytes))
                 if (n.signum() > 0) return "0x" + n.toString(16)
             }
-        }
-    }
-}
-
-fun Route.oprfRoutes(host: OprfHost, tokenHashes: List<ByteArray>) {
-    get("/oprf/v1/key") {
-        val pk = host.publicKey
-        if (pk == null) call.respondError(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no OPRF")
-        else call.respondJson(buildJsonObject { put("key_id", host.keyId); put("pk", pk) })
-    }
-    post("/oprf/v1/evaluate") {
-        if (!bearerMatches(call.request.header("Authorization"), tokenHashes)) {
-            call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 OPRF 需要存取權杖")
-            return@post
-        }
-        val o = call.receiveLimited(4 shl 10)?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
-        val blinded = o?.get("blinded_query") as? JsonObject
-        val keyId = (o?.get("key_id") as? JsonPrimitive)?.contentOrNull
-        if (o == null || blinded == null) {
-            call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-            return@post
-        }
-        if (keyId != null && keyId != host.keyId) {
-            call.respondError(HttpStatusCode.NotFound, "unknown_key", "No such key")
-            return@post
-        }
-        if (!host.admit(call.request.origin.remoteAddress)) {
-            call.respondError(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-            return@post
-        }
-        when (val answer = host.evaluate(blinded)) {
-            is OprfHost.Answer.Ok -> call.respondJson(answer.body)
-            OprfHost.Answer.Invalid -> call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Not a point of the group")
-            OprfHost.Answer.Unavailable -> call.respondError(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no OPRF")
         }
     }
 }

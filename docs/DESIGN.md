@@ -262,7 +262,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 權杖為 JWE（A256KW、A256GCM）包住 JWS（ES256）。服務端以解密金鑰解開，以驗證金鑰核對 Google 的簽章；JWS 標頭必須是 `{"alg":"ES256"}`（電路以這個標頭重組簽署內容），套件名稱須相符，時間戳須在 15 分鐘內，內容最多 1024 位元組（電路欄位上限）。不符時回 400 與原因碼（`integrity_token`、`integrity_signature`、`integrity_header`、`integrity_package`、`integrity_stale`、`integrity_size`）。
 - 公開的 `/info` 只列 `playIntegrity: {appId, keyHash}`：`keyHash` 是驗證公鑰的 `poseidon2_hash_packed`（電路的完整性公鑰雜湊），查驗端以它核對證明。專案編號與公鑰本身只給持權杖的錢包。
 - 雜湊由原生程式庫的 `zkpassport_integrity_key_hash` 計算，只需要 `oprf` 功能，相容版即可；程式庫算不出來時啟動紀錄警告、`/healthz` 回 503，`/info` 不列 `playIntegrity`。
-- 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`）；`play_integrity_public=true` 時任何錢包免權杖使用（仍只收設定的套件，`/info` 的 `playIntegrity` 加 `"public": true`，專案編號因此公開），與信任聯盟無關。每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
+- 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`）；`play_integrity_public=true` 時任何錢包免權杖使用（仍只收設定的套件，`/info` 的 `playIntegrity` 加 `"public": true`，專案編號因此公開），與信任聯盟無關；聯盟成員之間的代理見 4.2。每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
 
 ## 4. 金鑰與信任
 
@@ -282,6 +282,19 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 聯盟金鑰與簽章金鑰分開：`federation_key_pem`、`federation_key_file`（預設 `data_dir/federation.pem`），或依 `signing_generate` 自動產生；`diw-server federation-jwks` 印出公鑰交給上級。
 - 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依 `entity_type` 過濾）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
 - 錢包端的解析沿用 `core` 的 `FederationResolver`（與 OpenID4VP 的 `openid_federation:` 查驗方相同）；測試以兩台服務端（下級與 Trust Anchor）互相解析。
+- `diw_wallet_server` 另有 `shared_features`：這台服務端替聯盟成員回應的功能（`federation_share`）。
+
+### 4.2 聯盟內的請求代理
+
+聯盟成員除了互信，也可以替彼此回應無狀態的功能。只有 `play-integrity` 與 `oprf` 可以代理：它們是一問一答、不綁定服務端自己的身分；中繼、zkTLS、行動自然人憑證、zkPassport 證明工作與轉送信箱都有狀態或綁定這台服務端的金鑰，不代理。代理的端點就是功能原本的端點（3.8、3.12），另加 `GET /federation/v1/feature/<功能>` 回應該功能在 `/info` 的區塊。
+
+- 往上轉（`federation_forward`）：錢包呼叫的功能列在這裡時，服務端先以自己的規則核對錢包（該功能的權杖，或 `play_integrity_public`），再依序轉給 `federation_forward_anchors`（未設定時為 `federation_authority_hints`）；前一個連不上、回 5xx、401、403 或 404 就換下一個，這就是替代錨點。全部失敗時，本機有這個功能就自己回應並加標頭 `DIW-Federation-Fallback: local`（暫時自行回應），沒有就回 503 `federation_unavailable`。
+- 分派（`federation_share`）：收到成員的代理請求時，本機有該功能就回應；沒有而自己是上級時，依下級檔案的順序找 Entity Configuration 的 `shared_features` 含有該功能、且以登錄的金鑰簽署的下級，轉給它；都沒有時，若該功能也在自己的 `federation_forward`，再往自己的上級轉（不回給來源）。最多 3 跳。
+- 請求簽章：每次轉送都帶 `DIW-Federation-Request` 標頭，是以聯盟金鑰簽的 JWS（`typ` 為 `diw-forward+jwt`），內容 `iss`（轉送者）、`aud`（收件者的 Entity Identifier）、`iat`、`exp`（60 秒）、`jti`、`htm`、`htu`（路徑）、`bsh`（內文 SHA-256，base64url）、`hop`、`cid`。收件者只接受登錄在自己下級檔案的成員（用檔案裡的金鑰）與自己的上級（讀取並驗證其 Entity Configuration），核對對象、時間、方法、路徑與內文，`jti` 只能用一次。
+- 次數上限：收件者以 `federation:<轉送者>:<cid>` 計算該功能原本的每位址上限；`cid` 是第一個服務端以自己的 Entity Identifier 與錢包位址算出的雜湊前 16 位元組，回應的成員看不到錢包的位址。
+- `/info`：往上轉的功能以上級回應的區塊為準（所有成員公布同一把 OPRF 公鑰與 Play Integrity 金鑰雜湊），取不到時用本機的；有區塊才列入 `features`。`playIntegrity.public` 永遠是這台服務端自己的設定。區塊保留 10 分鐘。
+- 暫時自行回應只在本機設定了同一個功能時發生，回應用的是本機的金鑰：Play Integrity 必須是同一個 App 的金鑰才解得開；OPRF 要放同一把 `oprf_key`，否則加鹽識別碼會不同。
+- 與 Play Integrity 公開模式（3.12）互不相干：公開模式讓任何錢包直接用，代理讓聯盟成員的錢包經自己的服務端用。
 
 ## 5. 部署
 

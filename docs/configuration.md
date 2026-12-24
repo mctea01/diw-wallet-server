@@ -116,6 +116,18 @@
 3. 停掉 VPS 上的 `diw-anchor`，從 Caddyfile 移除該站台。Entity Identifier 與金鑰都沒變，錢包與下級不必重新設定。
 4. 之後每次修改下級清單都要更新該 secret 並部署新版本。
 
+### 5.2 聯盟內轉送 Play Integrity 與 OPRF
+
+聯盟成員可以把自己沒有的功能轉給錨點，由錨點分派給提供該功能的成員（設計見 [DESIGN.md](DESIGN.md) 4.2）。只有 `play-integrity` 與 `oprf` 可以轉送。以 5.1 的例子，Play Integrity 的金鑰只放在全功能服務端：
+
+- 提供者（全功能服務端，`play-integrity` 已設定）：加 `DIW_FEDERATION_SHARE=play-integrity`，並在錨點登錄為下級。它仍照自己的權杖規則服務自己的錢包。
+- 錨點：加 `DIW_FEDERATION_SHARE=play-integrity`。錨點自己沒有這個功能時，會轉給 Entity Configuration 宣告分享它的下級。
+- 其他成員（例如輕量主機）：加 `DIW_FEDERATION_FORWARD=play-integrity`，錢包用的權杖照舊設在 `DIW_PLAY_INTEGRITY_TOKEN_SHA256`（或沿用 `DIW_ZKTLS_TOKEN_SHA256`），也可以開 `DIW_PLAY_INTEGRITY_PUBLIC`。不必設定 Play Integrity 的三個 secret。`/info` 會列出 `play-integrity` 與提供者的金鑰雜湊，錢包不必改設定。
+- 替代錨點：`DIW_FEDERATION_FORWARD_ANCHORS=https://diw.example.org,https://backup.example.org` 依序嘗試，前一個連不上就換下一個；每個錨點都要把這台服務端登錄為下級。
+- 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有錨點都沒回應就由它自己解開，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。
+
+服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。錨點與提供者看得到轉送的權杖與結果，看不到錢包的位址。
+
 不想讓 Trust Anchor 跟著某台服務端，也可以用一個專給聯盟的網域（例如 `federation.example.org`）長期放在常駐主機上，全功能服務端與輕量主機都當它的下級。
 
 ## 6. 讓其他人的錢包使用 Play Integrity
@@ -134,7 +146,7 @@ DIW_PLAY_INTEGRITY_PUBLIC=true
 - `/integrity/v1/config` 與 `/integrity/v1/decode` 不再需要存取權杖；仍只解開 `DIW_PLAY_INTEGRITY_PACKAGE` 的權杖，並受 `DIW_PLAY_INTEGRITY_PER_ADDRESS` 與 `DIW_PLAY_INTEGRITY_TOTAL` 限制。
 - 開啟後任何人都能讀到 Cloud 專案編號（錢包向 Google 要權杖需要它），兩把金鑰仍只在 secret。專案編號被他人拿去要權杖會用掉你的每日配額，所以預設關閉，需要時再開。
 - `/info` 的 `playIntegrity` 會多一個 `"public": true`。
-- 這與信任聯盟無關：錢包在「零知識證明」設定的「Play Integrity 服務」另外填這台服務端的網址即可，不必信任它、也不必是錢包的正式服務端。查驗端以這台服務端 `/info` 的 `playIntegrity.keyHash` 核對。
+- 這與信任聯盟的互信無關（聯盟成員之間的轉送見 5.2）：錢包在「零知識證明」設定的「Play Integrity 服務」另外填這台服務端的網址即可，不必信任它、也不必是錢包的正式服務端。查驗端以這台服務端 `/info` 的 `playIntegrity.keyHash` 核對。
 
 ## 7. 錢包端
 

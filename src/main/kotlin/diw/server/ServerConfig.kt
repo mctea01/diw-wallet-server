@@ -202,6 +202,9 @@ data class ServerConfig(
             "federation_key_pem" to secret(federation.keyPem),
             "federation_subordinates_file" to federation.subordinatesFile?.path,
             "federation_lifetime_hours" to federation.lifetimeHours.toString(),
+            "federation_forward" to federation.forward.sorted().joinToString(",").ifEmpty { null },
+            "federation_forward_anchors" to federation.forwardAnchors.joinToString(",").ifEmpty { null },
+            "federation_share" to federation.share.sorted().joinToString(",").ifEmpty { null },
             "oprf_key" to secret(oprfKey),
             "oprf_key_id" to oprfKeyId,
             "oprf_token_sha256" to hex(oprfTokenHashes),
@@ -249,6 +252,8 @@ data class ServerConfig(
         const val FEATURE_ZKPASSPORT = "zkpassport"
         const val FEATURE_OID4VP = "oid4vp"
         const val FEATURE_PLAY_INTEGRITY = "play-integrity"
+        /** Features whose stateless endpoints federation members can answer for each other (DESIGN 3.13). */
+        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF)
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
             FEATURE_ZKPASSPORT, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
@@ -428,9 +433,20 @@ data class ServerConfig(
                 keyPem = str("federation_key_pem")?.replace("\\n", "\n"),
                 subordinatesFile = str("federation_subordinates_file")?.let { File(it) },
                 lifetimeHours = int("federation_lifetime_hours", 24, 1..8760),
+                forward = list("federation_forward").toSet(),
+                forwardAnchors = list("federation_forward_anchors").map { httpsUrl("federation_forward_anchors", it) },
+                share = list("federation_share").toSet(),
             )
+            for ((key, names) in listOf("federation_forward" to federation.forward, "federation_share" to federation.share)) {
+                val unknown = names - FORWARDABLE_FEATURES
+                require(unknown.isEmpty()) { "$key lists ${unknown.joinToString()}; only ${FORWARDABLE_FEATURES.joinToString()} can be forwarded" }
+                require(names.isEmpty() || FEATURE_FEDERATION in features) { "$key needs the federation feature" }
+            }
             if (FEATURE_FEDERATION in features) {
                 federation.subordinatesFile?.let { require(it.isFile) { "federation_subordinates_file not found: ${it.path}" } }
+                require(federation.forward.isEmpty() || federation.anchors.isNotEmpty()) {
+                    "federation_forward needs federation_forward_anchors or federation_authority_hints"
+                }
             }
             return ServerConfig(
                 publicUrl = publicUrl,
@@ -535,4 +551,13 @@ data class FederationSettings(
     val keyPem: String? = null,
     val subordinatesFile: File? = null,
     val lifetimeHours: Int = 24,
-)
+    /** Features answered through the superiors first (DESIGN 3.13); here only when none answers. */
+    val forward: Set<String> = emptySet(),
+    /** Superiors tried in order for [forward]; empty uses [authorityHints]. */
+    val forwardAnchors: List<String> = emptyList(),
+    /** Features answered for other federation members, here or through a subordinate. */
+    val share: Set<String> = emptySet(),
+) {
+    /** The superiors forwarded requests go to, in order. */
+    val anchors: List<String> get() = forwardAnchors.ifEmpty { authorityHints }
+}
