@@ -677,8 +677,9 @@ function switchTo(tag){
     if (untouched) purpose.value = M.purpose_default;
     var picked = pickedPaths().map(pathKey);
     loadPresets(r[1]);
-    current = selected();
-    if (current) {
+    // A switch that finishes before the page's first preset list fills the form for the first time.
+    if (!current) choose(); else {
+      current = selected();
       $('presetDetail').textContent = current.detail;
       pickForm(picked);
       if (current.bonds) current.bonds.params.forEach(function(p){
