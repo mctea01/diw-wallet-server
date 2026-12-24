@@ -172,6 +172,9 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace nativeCompile
       - name: End-to-end test against the native executable
         run: ./gradlew --no-daemon --stacktrace test -Pdiw.nativeServer=build/native/nativeCompile/diw-server --tests 'diw.server.ZkTlsHostTest'
+      - name: Signature algorithms in the native executable
+        # BouncyCastle creates its algorithm classes by reflection; any one missing from the image fails here.
+        run: build/native/nativeCompile/diw-server crypto-check
       - name: Smoke test
         run: |
           build/native/nativeCompile/diw-server config-template | cmp - deploy/server.conf.example
