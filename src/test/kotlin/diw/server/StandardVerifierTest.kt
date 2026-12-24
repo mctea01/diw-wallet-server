@@ -351,6 +351,25 @@ class StandardVerifierTest {
     }
 
     @Test
+    fun keptResultsHaveTheirOwnBound() = testApplication {
+        application { module(server(trusted { "x" })) }
+        // Eight places per address keep at most 32 finished sessions; older ones are dropped first.
+        val declined = (1..34).map {
+            val s = Json.parseToJsonElement(client.create(w3cAsk()).bodyAsText()).jsonObject
+            val r = client.requestOf(s).payload
+            val answer = client.post(Url(r.str("response_uri")!!).encodedPath) {
+                contentType(ContentType.Application.FormUrlEncoded); setBody(listOf("error" to "access_denied", "state" to r.str("state")!!).formUrlEncode())
+            }
+            assertEquals(HttpStatusCode.OK, answer.status)
+            s
+        }
+        client.create(w3cAsk())
+        fun status(s: JsonObject) = suspend { client.get("/api/vp/sessions/${s.str("sessionId")}?token=${s.str("token")}").status }
+        assertEquals(HttpStatusCode.NotFound, status(declined.first())())
+        assertEquals(HttpStatusCode.OK, status(declined.last())())
+    }
+
+    @Test
     fun thePageOffersTheClaimsOfEachCredentialType() = testApplication {
         application { module(server(trusted { "x" })) }
         val presets = client.json("/api/vp/presets")

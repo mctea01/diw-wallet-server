@@ -395,12 +395,15 @@ function setQr(id){
 function poll(){
   clearTimeout(timer);
   if (!session) return;
+  // A response that arrives after the page cancelled or replaced this session must not touch the newer one.
+  var mine = session;
   var left = Math.max(0, Math.round((session.expiresAt - Date.now()) / 1000));
   $('countdown').textContent = left > 0 ? ('請在 ' + Math.floor(left / 60) + ' 分 ' + (left % 60) + ' 秒內出示') : '請求已過期';
   fetch(api + '/sessions/' + session.sessionId + '?token=' + encodeURIComponent(session.token)).then(function(r){
     if (r.status === 404) return {state: 'gone'};
     return r.json();
   }).then(function(j){
+    if (session !== mine) return;
     if (j.state === 'gone') { $('countdown').textContent = '伺服器已沒有這次查驗（已結束或伺服器重新啟動），請重新建立'; progress(''); session = null; return; }
     if (j.state === 'done') return result(j.result);
     if (j.state === 'expired') { $('countdown').textContent = '請求已過期，這次查驗已結束，請重新建立'; progress(''); session = null; return; }
@@ -413,7 +416,7 @@ function poll(){
       progress(text);
     }
     timer = setTimeout(poll, 2000);
-  }).catch(function(){ timer = setTimeout(poll, 4000); });
+  }).catch(function(){ if (session === mine) timer = setTimeout(poll, 4000); });
 }
 $('dcapi').addEventListener('click',function(){
   $('askError').hidden = true;

@@ -397,6 +397,8 @@ class StandardVerifier(
         val links: List<WalletLink>,
     ) {
         @Volatile var result: JsonObject? = null
+        /** Creation order, finer than [created] (whole seconds), for dropping the oldest kept results. */
+        val order: Long = TwdiwVerifier.ORDER.incrementAndGet()
         /** Whether a wallet fetched the request object: the holder scanned the code or opened the link. */
         @Volatile var fetched: Boolean = false
         /** The zero-knowledge proofs the answer's checks verified, for the page's browser check. */
@@ -439,7 +441,8 @@ class StandardVerifier(
         synchronized(sessions) {
             sessions.values.removeIf { now > it.deadline }
             // Only sessions still waiting for a holder count: an answered, failed or expired one ends there, and its
-            // result is kept a few minutes for the page without holding a place.
+            // result is kept a few minutes for the page without holding a place. Kept results have their own bound.
+            TwdiwVerifier.evictFinished(sessions, address, limits, { !it.open(now) }, { it.creator }, { it.order })
             val open = sessions.values.filter { it.open(now) }
             if (open.size + pending.values.sum() >= limits.maxSessions ||
                 open.count { it.creator == address } + (pending[address] ?: 0) >= limits.perAddress
