@@ -27,6 +27,7 @@ button.secondary,a.secondary{background:transparent;color:var(--accent);border:1
 .tag{display:inline-block;border-radius:6px;padding:0 8px;margin:2px 4px 2px 0;font-size:.8rem;border:1px solid var(--line)}
 .PASS{color:var(--ok)}.FAIL{color:var(--bad)}.WARN,.UNKNOWN{color:var(--warn)}
 table{width:100%;border-collapse:collapse}td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-all}td:first-child{color:var(--muted);width:38%}
+.pick label.inline{align-items:baseline;flex-wrap:wrap}.pick code{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--muted)}.pick .group{color:var(--muted);font-size:.875rem;margin:12px 0 2px;font-weight:600}
 ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidden]{display:none!important}
 """
 
@@ -49,7 +50,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
   <div id="fieldsBox" hidden>
     <label for="fields">要揭露的欄位</label>
     <input type="text" id="fields" placeholder="以逗號分隔，例如 name, birthdate">
-    <p class="hint">只會顯示這些欄位；皮夾多送的欄位會被捨棄。</p>
+    <p class="hint">只會顯示這些欄位；皮夾多送的欄位會被捨棄。欄位名稱是卡片的英文欄位代碼，持卡人可在本錢包的卡片內容按「顯示詳細資訊」看到。</p>
   </div>
   <div id="typeBox" hidden>
     <label for="w3cType">W3C 憑證類型（type，選填）</label>
@@ -76,10 +77,15 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
     <label class="inline"><input type="checkbox" id="zkpDev">接受 zkPassport 測試證件（開發模式，使用 Sepolia 登錄）</label>
     <p class="hint">證明在持有人的手機上產生，伺服器以原生程式庫驗證證明並對照 zkPassport 電路登錄與本伺服器的護照根憑證。</p>
   </div>
+  <div id="pickBox" class="pick" hidden>
+    <label>要揭露的欄位</label>
+    <p class="hint">勾選要請持卡人出示的欄位。欄位清單來自本伺服器的錢包程式；灰色的是請求使用的欄位名稱，持卡人在錢包的證件內容按「顯示詳細資訊」也會看到同樣的名稱。</p>
+    <div id="pickList"></div>
+  </div>
   <div id="claimsBox" hidden>
-    <label for="extraClaims">再加上的欄位（選填）</label>
-    <input type="text" id="extraClaims" placeholder="憑證內的欄位名稱，以逗號分隔">
-    <p class="hint">加上的欄位每一組都要有；持有人的憑證沒有這些欄位就無法回答。</p>
+    <label for="extraClaims">清單以外的欄位（選填）</label>
+    <input type="text" id="extraClaims" placeholder="欄位名稱，以逗號分隔，例如 姓名">
+    <p class="hint">文件的內容欄位多半以文件上印的標示命名，可向持卡人確認（錢包證件內容的「顯示詳細資訊」）。加上的欄位每一組都要有；持有人的憑證沒有這些欄位就無法回答。</p>
   </div>
   <div id="bondsBox" hidden>
     <div id="bondsParams"></div>
@@ -150,7 +156,7 @@ ul{padding-left:20px;margin:8px 0}.error{color:var(--bad);margin-top:12px}[hidde
 'use strict';
 var $ = function(id){return document.getElementById(id);};
 var presets = [], current = null, session = null, api = '', timer = null, qrLink = '', standard = false, dcAttempt = null, attempts = 0;
-var zkWeb = false, zkReleases = [], last = null, zkWorkers = [];
+var zkWeb = false, zkReleases = [], last = null, zkWorkers = [], catalog = {};
 var ZK_DIRS = {'bb-6.0.0':'bb6','bb-5.0.0':'bb5'};
 var ZKP_STATES = {connecting:'正在連線 zkPassport 的轉送伺服器…',waiting:'',scanned:'持有人已掃描，等待讀取護照晶片…',generating:'持有人的手機正在產生證明…',receiving:'正在接收證明',verifying:'伺服器正在驗證證明…'};
 var ZKP_FAIL = {rejected:'持有人拒絕了這次請求',expired:'請求已過期，請重新建立',cancelled:'已取消',connection:'無法連線 zkPassport 的轉送伺服器',unsupported_document:'持有人的證件不受支援',proof_failed:'持有人的手機無法產生證明',holder_error:'持有人的 App 回報錯誤',native_unavailable:'伺服器無法驗證證明（原生程式庫或電路未就緒）'};
@@ -184,6 +190,7 @@ function choose(){
   $('policyBox').hidden = !dcql;
   $('dcqlBox').open = current.id === 'custom';
   if (dcql) $('dcql').value = JSON.stringify(current.dcql, null, 2);
+  pickForm();
   bondsForm();
   holderLevel();
   $('dcapi').disabled = !dcql || !hasDcApi || !!current.typeInput || !!current.bonds;
@@ -211,14 +218,68 @@ function holderLevel(){
   if (holderBefore === null) holderBefore = holderBox().checked;
   holderBox().checked = true;
 }
+function pathKey(p){ return JSON.stringify(p); }
+function catalogType(){ return current && current.catalog ? catalog[current.catalog] : null; }
+function presetPaths(){ return (current.dcql.credentials[0].claims || []).map(function(k){ return pathKey(k.path); }); }
+// The claims of the preset's credential type as check boxes, the preset's own claims ticked; a claim the catalog
+// lists under several kinds of document shows under each and they tick together.
+function pickForm(){
+  var box = $('pickList'), type = catalogType(); box.textContent = '';
+  $('pickBox').hidden = !type;
+  if (!type) return;
+  var chosen = presetPaths(), listed = {}, group = null;
+  function row(path, label){
+    var key = pathKey(path), l = el('label', null, 'inline'), i = document.createElement('input');
+    i.type = 'checkbox'; i.name = 'pick'; i.value = key; i.checked = chosen.indexOf(key) >= 0;
+    i.addEventListener('change', function(){
+      Array.prototype.forEach.call(document.querySelectorAll('input[name=pick]'), function(o){ if (o.value === key) o.checked = i.checked; });
+      claimsEdit();
+    });
+    l.appendChild(i); l.appendChild(el('span', label)); l.appendChild(el('code', path.join('.')));
+    box.appendChild(l); listed[key] = true;
+  }
+  type.fields.forEach(function(f){
+    if ((f.group || null) !== group) { group = f.group || null; if (group) box.appendChild(el('p', group, 'group')); }
+    row(f.path, f.label);
+  });
+  // A preset claim the catalog does not list still shows, so the choice covers the whole query.
+  current.dcql.credentials[0].claims && current.dcql.credentials[0].claims.forEach(function(k){ if (!listed[pathKey(k.path)]) row(k.path, k.path[k.path.length - 1]); });
+}
+function pickedPaths(){
+  var seen = {}, out = [];
+  Array.prototype.forEach.call(document.querySelectorAll('input[name=pick]:checked'), function(i){ if (!seen[i.value]) { seen[i.value] = true; out.push(JSON.parse(i.value)); } });
+  return out;
+}
+// The query for the ticked claims: the preset's own when the choice is unchanged (with its fallback claim sets);
+// otherwise the ticked claims, and for a credential that may lack some of them a second claim set of the claims every
+// credential of the type has.
+function baseQuery(){
+  var q = JSON.parse(JSON.stringify(current.dcql)), type = catalogType();
+  if (!type) return q;
+  var picked = pickedPaths(), keys = picked.map(pathKey), preset = presetPaths(), c = q.credentials[0];
+  if (keys.length === preset.length && keys.every(function(k){ return preset.indexOf(k) >= 0; })) return q;
+  var sets = !!c.claim_sets;
+  c.claims = picked.map(function(p, i){ return sets ? {id: 'c' + i, path: p} : {path: p}; });
+  delete c.claim_sets;
+  if (sets && c.claims.length) {
+    var always = {};
+    type.fields.forEach(function(f){ if (f.always) always[pathKey(f.path)] = true; });
+    var all = c.claims.map(function(k){ return k.id; });
+    var fallback = c.claims.filter(function(k){ return always[pathKey(k.path)]; }).map(function(k){ return k.id; });
+    c.claim_sets = [all];
+    if (fallback.length && fallback.length < all.length) c.claim_sets.push(fallback);
+  }
+  return q;
+}
 function claimsEdit(){
-  if (!current || !current.claimsInput) return;
-  var q = JSON.parse(JSON.stringify(current.dcql)), c = q.credentials[0];
-  list($('extraClaims').value).forEach(function(n, i){
+  if (!current || (!current.claimsInput && !catalogType())) return;
+  var q = baseQuery(), c = q.credentials[0];
+  if (current.claimsInput) list($('extraClaims').value).forEach(function(n, i){
+    c.claims = c.claims || [];
     if (c.claims.some(function(k){ return k.path.length === 1 && k.path[0] === n; })) return;
     var id = 'extra' + i;
-    c.claims.push({id: id, path: [n]});
-    c.claim_sets.forEach(function(set){ set.push(id); });
+    c.claims.push(c.claim_sets ? {id: id, path: [n]} : {path: [n]});
+    if (c.claim_sets) c.claim_sets.forEach(function(set){ set.push(id); });
   });
   $('dcql').value = JSON.stringify(q, null, 2);
 }
@@ -253,6 +314,7 @@ function bondsRule(){
 }
 $('preset').addEventListener('change', choose);
 function standardBody(mode){
+  if (catalogType() && !pickedPaths().length && !(current.claimsInput && list($('extraClaims').value).length)) throw new Error('請至少勾選一個要揭露的欄位');
   var dcql;
   try { dcql = JSON.parse($('dcql').value); } catch (e) { throw new Error('DCQL 不是正確的 JSON'); }
   var accept = Array.prototype.slice.call(document.querySelectorAll('input[name=accept]:checked')).map(function(c){return c.value;});
@@ -260,11 +322,22 @@ function standardBody(mode){
   return {mode: mode, dcql: dcql, title: current.title, purpose: $('purpose').value, accept: accept, risk: $('risk').value,
     clientIdPrefix: $('prefix').value, responseMode: $('encrypt').checked ? 'direct_post.jwt' : 'direct_post', bondsRule: bondsRule()};
 }
+// Ends a session the page no longer waits for (cancelled, replaced by a new attempt, or the page closed), so the
+// holder's wallet can no longer answer it and it stops counting against this address's open sessions.
+function endSession(ns, s){
+  if (!ns || !s || !s.sessionId) return;
+  var url = ns + '/sessions/' + s.sessionId + '/cancel?token=' + encodeURIComponent(s.token);
+  if (document.visibilityState === 'hidden' && navigator.sendBeacon) { navigator.sendBeacon(url); return; }
+  fetch(url, {method:'POST', keepalive:true}).catch(function(){});
+}
+function endCurrent(){ if (session) endSession(api, session); session = null; }
+window.addEventListener('pagehide', function(){ endCurrent(); });
 function fail(e){ var err = $('askError'); err.textContent = '無法建立查驗：' + e.message; err.hidden = false; show('ask'); }
 $('start').addEventListener('click',function(){
   $('askError').hidden = true;
   // Each attempt keeps its own API namespace; an answer to an attempt that a newer one or a cancellation replaced is
   // ignored, so it can neither take over the page nor be polled under another API.
+  endCurrent();
   var mine = ++attempts, ns, req;
   try {
     if (current.kind === 'dcql') { ns = '/api/vp'; req = post(ns + '/sessions', standardBody('link')); }
@@ -277,10 +350,7 @@ $('start').addEventListener('click',function(){
     }
   } catch (e) { return fail(e); }
   req.then(function(j){
-    if (mine !== attempts) {
-      if (ns === '/api/zkpassport') fetch(ns + '/sessions/' + j.sessionId + '/cancel?token=' + encodeURIComponent(j.token), {method:'POST'}).catch(function(){});
-      return;
-    }
+    if (mine !== attempts) { endSession(ns, j); return; }
     api = ns; session = j;
     if (j.links) waitLinks(); else { $('qrTabs').textContent = ''; $('links').textContent = ''; $('qr').hidden = true; progress(ZKP_STATES.connecting); show('wait'); }
     poll();
@@ -327,11 +397,16 @@ function poll(){
   if (!session) return;
   var left = Math.max(0, Math.round((session.expiresAt - Date.now()) / 1000));
   $('countdown').textContent = left > 0 ? ('請在 ' + Math.floor(left / 60) + ' 分 ' + (left % 60) + ' 秒內出示') : '請求已過期';
-  fetch(api + '/sessions/' + session.sessionId + '?token=' + encodeURIComponent(session.token)).then(function(r){ return r.json(); }).then(function(j){
+  fetch(api + '/sessions/' + session.sessionId + '?token=' + encodeURIComponent(session.token)).then(function(r){
+    if (r.status === 404) return {state: 'gone'};
+    return r.json();
+  }).then(function(j){
+    if (j.state === 'gone') { $('countdown').textContent = '伺服器已沒有這次查驗（已結束或伺服器重新啟動），請重新建立'; progress(''); session = null; return; }
     if (j.state === 'done') return result(j.result);
-    if (j.state === 'expired') { $('countdown').textContent = '請求已過期，請重新建立'; return; }
+    if (j.state === 'expired') { $('countdown').textContent = '請求已過期，這次查驗已結束，請重新建立'; progress(''); session = null; return; }
+    if (j.state === 'scanned') progress('持卡人的錢包已取得請求，等待持卡人同意出示…');
     if (api === '/api/zkpassport') {
-      if (j.state === 'failed' || j.state === 'rejected') { progress(''); $('countdown').textContent = ZKP_FAIL[j.code || j.state] || ('無法完成：' + (j.code || j.state)); return; }
+      if (j.state === 'failed' || j.state === 'rejected') { progress(''); $('countdown').textContent = (ZKP_FAIL[j.code || j.state] || ('無法完成：' + (j.code || j.state))) + '；這次查驗已結束'; session = null; return; }
       if (j.links && !session.links) { session.links = j.links; waitLinks(); }
       var text = ZKP_STATES[j.state] || '';
       if (j.state === 'receiving') text += '（' + j.received + ' / ' + j.total + '）';
@@ -344,7 +419,8 @@ $('dcapi').addEventListener('click',function(){
   $('askError').hidden = true;
   var body;
   try { body = standardBody('dcapi'); } catch (e) { return fail(e); }
-  attempts++; api = '/api/vp'; session = null;
+  endCurrent();
+  attempts++; api = '/api/vp';
   if (dcAttempt) dcAttempt.abort();
   // Each attempt keeps its own session and abort signal, so a cancelled one can neither answer nor end a newer one.
   var attempt = new AbortController(), mine = null;
@@ -358,8 +434,11 @@ $('dcapi').addEventListener('click',function(){
     if (!cred) throw new Error('沒有收到證件');
     var data = typeof cred.data === 'string' ? JSON.parse(cred.data) : cred.data;
     return post('/api/vp/sessions/' + mine.sessionId + '/dcapi?token=' + encodeURIComponent(mine.token), {protocol: cred.protocol, data: data});
-  }).then(function(j){ if (!attempt.signal.aborted) result(j.result); }).catch(function(e){
+  }).then(function(j){ if (!attempt.signal.aborted) { mine.done = true; result(j.result); } }).catch(function(e){
     if (attempt.signal.aborted) return;
+    // The picker closed or the answer was refused: this attempt is over, so is its session.
+    if (mine && !mine.done) endSession('/api/vp', mine);
+    if (session === mine) session = null;
     // Creating the session can fail (access code, busy); closing the system picker is a cancellation.
     if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) e = new Error('已取消或未選擇證件');
     fail(e);
@@ -506,13 +585,14 @@ $('zkRun').addEventListener('click', function(){
   }).catch(function(e){ $('zkSummary').textContent = '無法在瀏覽器驗證：' + e.message; $('zkSummary').className = 'FAIL'; $('zkRun').disabled = false; });
 });
 $('cancel').addEventListener('click',function(){
-  if (session && api === '/api/zkpassport') fetch('/api/zkpassport/sessions/' + session.sessionId + '/cancel?token=' + encodeURIComponent(session.token), {method:'POST'}).catch(function(){});
-  attempts++; session = null; clearTimeout(timer); progress(''); show('ask');
+  endCurrent();
+  attempts++; clearTimeout(timer); progress(''); show('ask');
 });
-$('dcCancel').addEventListener('click',function(){ if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; } session = null; show('ask'); });
+$('dcCancel').addEventListener('click',function(){ if (dcAttempt) { dcAttempt.abort(); dcAttempt = null; } endCurrent(); show('ask'); });
 $('again').addEventListener('click',function(){ last = null; zkReset(); show('ask'); });
 fetch('/api/vp/presets').then(function(r){ return r.json(); }).then(function(j){
   standard = j.standard;
+  (j.catalog || []).forEach(function(t){ catalog[t.id] = t; });
   zkWeb = !!j.zkWeb; zkReleases = j.zkWebReleases || [];
   presets = j.presets.filter(function(p){ return standard || p.kind !== 'dcql'; });
   var sel = $('preset'), groups = {};

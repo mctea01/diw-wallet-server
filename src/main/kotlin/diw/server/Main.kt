@@ -483,7 +483,7 @@ fun Application.module(server: Server) {
     }
 }
 
-private const val USAGE = "usage: diw-server [keygen <file> <public_url> [verifier|federation] | hash-token | oprf-keygen | native-check | " +
+private const val USAGE = "usage: diw-server [keygen <file> <public_url> [verifier|federation] | hash-token | oprf-keygen | native-check | crypto-check | " +
     "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | prover [--port <port>] [--address <ip>]]"
 
 internal fun fail(message: String): Nothing {
@@ -505,6 +505,9 @@ private fun loadConfig(): ServerConfig = try {
  * - `oprf-keygen` prints a new OPRF key for oprf_key and, with the native OPRF, its public half;
  * - `native-check` loads the native library as a proving feature would and prints which variant runs, its
  *   backends, and why the others cannot (exit status 1 when none loads); it needs no settings file;
+ * - `crypto-check` verifies a made-up travel document security object signed with each algorithm issuing states use,
+ *   and an RFC 3161 time stamp, through the code that checks presented documents (exit status 1 when one fails); a
+ *   native executable built without the provider's metadata fails here;
  * - `config` prints the effective settings, where each came from (secrets hidden) and the settings digest that
  *   /info also reports, to compare deployments;
  * - `config-template` prints the settings file every deployment uses (deploy/server.conf.example);
@@ -580,6 +583,11 @@ private fun command(args: Array<String>): Boolean {
                     exitProcess(1)
                 }
             }
+        }
+        "crypto-check" -> {
+            val results = runBlocking { diw.wallet.core.document.CryptoSelfCheck.run() }
+            results.forEach { println((if (it.passed) "ok    " else "FAILED ") + it.name + (it.detail?.let { d -> ": $d" } ?: "")) }
+            if (results.any { !it.passed }) exitProcess(1)
         }
         "config" -> {
             val config = loadConfig()

@@ -187,13 +187,20 @@ class TwdiwVerifier(
         val now = Clock.System.now()
         synchronized(sessions) {
             sessions.values.removeIf { now > it.deadline }
-            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
+            // An answered or expired session is kept for its page to read but no longer holds a place.
+            val open = sessions.values.filter { it.result == null && now <= it.expiresAt }
+            if (open.size >= limits.maxSessions || open.count { it.creator == address } >= limits.perAddress) {
                 return Created.Refused("Too many open sessions")
             }
             val s = Session(token(16), token(32), token(24), ask, Instant.fromEpochSeconds(now.epochSeconds), address)
             sessions[s.id] = s
             return Created.Ok(s)
         }
+    }
+
+    /** Ends [s] for its page: the wallet can no longer fetch or answer it, and it stops counting against the limits. */
+    fun cancel(s: Session) {
+        sessions.remove(s.id, s)
     }
 
     fun session(id: String, token: String?): Session? = sessions[id]?.takeIf {

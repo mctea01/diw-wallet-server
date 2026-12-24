@@ -113,18 +113,21 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本 |
+| GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、中文標示、分組、預設勾選、每張憑證都有的欄位） |
 | POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
 | GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
 | POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
 | POST | `/api/vp/sessions/{id}/dcapi?token=` | 頁面轉交數位憑證 API 的回應（`{"protocol","data"}`），回傳結果 |
-| GET | `/api/vp/sessions/{id}?token=` | 狀態與結果 |
+| GET | `/api/vp/sessions/{id}?token=` | 狀態（`waiting`、`scanned` 表示皮夾已取得請求、`done`、`expired`）與結果 |
+| POST | `/api/vp/sessions/{id}/cancel?token=` | 頁面取消、重新建立或關閉時結束這個查驗（關閉時以 `navigator.sendBeacon`），皮夾不能再取得或回應它 |
 | GET | `/api/vp/sessions/{id}/qr.svg?token=&link=` | 指定連結的 QR Code |
 
 - 協定與檢查都在錢包 core（`PresentationVerifier`、`DcApiRequests`、`RequestObjectBuilder`），服務端不另外實作：mdoc 的發證者簽章、裝置簽章與 SessionTranscript；SD-JWT VC 的 KB-JWT、揭露與發證者信任；W3C JWT（jwt_vp 的持有者簽章、`aud`、`nonce`、持有者綁定，憑證的發證者簽章、類型、效期與要求的欄位）；Data Integrity 與 bbs-2023；衍生憑證的證據。結果依頁面選的保證層級（`VerificationPolicy`）與風險等級判定，逐張顯示信任層級、狀態與檢查項目。
 - 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
 - 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。文件衍生憑證的範本要求文件標題、簽章者與簽章時間（`claim_sets` 依序退到只要標題或檔名）。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本要求姓名、出生日期與身分證號，`claim_sets` 依序退到較少的欄位，證據逐欄列出來源與信任等級，結果一律是「持有人衍生」，頁面會自動勾選該層級。兩者都可在頁面加上其他欄位（加到每一組）；沒列欄位的 SD-JWT 查詢不會揭露任何可選擇揭露的欄位。vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
 - 查驗端身分：與錢包已信任的根憑證相同。依序取 `verifier_x509_pem`、zkTLS 的簽章金鑰（`signing.pem`，啟用 `zktls` 時），否則 `verifier_key_dir/x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名，格式同 `keygen` 產生的簽章金鑰）；沒有 zkTLS 時 `/info` 的 `signing` 與信任聯盟的 `signing_root_sha256` 改列這把憑證的根，所以加入信任的錢包看到的標準查驗請求是 T2。用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證，`x5c` 帶到根憑證之前的整條鏈；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
+- 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（中文標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。
+- 會話結束：只有還在等持卡人的查驗占用 `verifier_per_address` 與上限；已回覆、已過期或取消的不算（結果仍保留 5 分鐘供頁面讀取）。皮夾的錯誤回應（OpenID4VP 1.0 第 8.5 節，如 `access_denied`）在 state 相符時就是這次查驗的結果，頁面顯示原因並結束；本錢包在無法出示或持卡人離開同意畫面時會送出它。`direct_post.jwt` 的錯誤回應是一般表單欄位，不加密。
 - `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
 
 零知識證明（`verifier_zk=true`，可選，需要含 UltraHonk 的原生程式庫）：

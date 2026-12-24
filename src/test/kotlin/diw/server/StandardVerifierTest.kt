@@ -318,6 +318,51 @@ class StandardVerifierTest {
     }
 
     @Test
+    fun aDeclinedCancelledOrAnsweredSessionNoLongerHoldsAPlace() = testApplication {
+        application { module(server(trusted { "x" })) }
+        val open = (1..8).map { Json.parseToJsonElement(client.create(w3cAsk()).bodyAsText()).jsonObject }
+        assertEquals(HttpStatusCode.TooManyRequests, client.create(w3cAsk()).status, "eight sessions wait for a holder")
+
+        // The holder's wallet will not answer: its error response with the request's state ends the session.
+        val first = open[0]
+        val r = client.requestOf(first).payload
+        assertEquals("scanned", client.json("/api/vp/sessions/${first.str("sessionId")}?token=${first.str("token")}").str("state"))
+        val forged = client.post(Url(r.str("response_uri")!!).encodedPath) {
+            contentType(ContentType.Application.FormUrlEncoded); setBody(listOf("error" to "access_denied", "state" to "other").formUrlEncode())
+        }
+        assertEquals(HttpStatusCode.BadRequest, forged.status, "an error without the request's state is not the holder's answer")
+        val declined = client.post(Url(r.str("response_uri")!!).encodedPath) {
+            contentType(ContentType.Application.FormUrlEncoded); setBody(listOf("error" to "access_denied", "state" to r.str("state")!!).formUrlEncode())
+        }
+        assertEquals(HttpStatusCode.OK, declined.status, declined.bodyAsText())
+        val done = client.json("/api/vp/sessions/${first.str("sessionId")}?token=${first.str("token")}")
+        assertEquals("done", done.str("state"))
+        assertEquals("access_denied", done.obj("result")!!.str("error"))
+        assertTrue("持卡人拒絕出示" in done.obj("result")!!.str("summary")!!, done.toString())
+        assertEquals(HttpStatusCode.OK, client.create(w3cAsk()).status, "the declined session gave its place back")
+
+        // The page cancels a session: the wallet can no longer fetch it and the place is free.
+        val second = open[1]
+        assertEquals(HttpStatusCode.OK, client.post("/api/vp/sessions/${second.str("sessionId")}/cancel?token=${second.str("token")}").status)
+        assertEquals(HttpStatusCode.NotFound, client.get(Url(client.requestOfUri(second)).encodedPath).status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/vp/sessions/${second.str("sessionId")}?token=${second.str("token")}").status)
+        assertEquals(HttpStatusCode.OK, client.create(w3cAsk()).status, "the cancelled session gave its place back")
+        assertEquals(HttpStatusCode.TooManyRequests, client.create(w3cAsk()).status)
+    }
+
+    @Test
+    fun thePageOffersTheClaimsOfEachCredentialType() = testApplication {
+        application { module(server(trusted { "x" })) }
+        val presets = client.json("/api/vp/presets")
+        val catalog = presets["catalog"]!!.jsonArray.associateBy { it.jsonObject.str("id")!! }
+        presets["presets"]!!.jsonArray.map { it.jsonObject }.filter { "catalog" in it }.forEach { p ->
+            assertTrue(p.str("catalog") in catalog, "${p.str("id")} names a catalog type")
+        }
+        val mdl = catalog["mdl"]!!.jsonObject["fields"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(mdl.any { f -> f["path"]!!.jsonArray.map { it.jsonPrimitive.content } == listOf("org.iso.18013.5.1", "family_name") && f.str("label") == "姓氏" }, mdl.toString())
+    }
+
+    @Test
     fun malformedQueriesAndMissingAccessCodesAreRefused() = testApplication {
         application { module(server(trusted { "x" }, token = "code")) }
         assertEquals(HttpStatusCode.Unauthorized, client.create(w3cAsk()).status)

@@ -135,6 +135,8 @@ data class VerifierPreset(
     val claimsInput: Boolean = false,
     /** Only the holder-derived level can accept the answer, so the page ticks it. */
     val holderDerived: Boolean = false,
+    /** The wallet core's catalog type (VerifierCatalog) whose claims the page offers as choices. */
+    val catalog: String? = null,
 )
 
 /**
@@ -226,22 +228,22 @@ object VerifierPresets {
 
     val all: List<VerifierPreset> = listOf(
         VerifierPreset("eudi-pid-sdjwt", "歐盟數位身分（EUDI）", "個人身分資料 PID（SD-JWT VC）", "urn:eudi:pid:1：姓名、出生日期、國籍", "dcql",
-            sdJwt("urn:eudi:pid:1", listOf("family_name", "given_name", "birthdate", "nationalities"))),
+            sdJwt("urn:eudi:pid:1", listOf("family_name", "given_name", "birthdate", "nationalities")), catalog = "eudi-pid-sdjwt"),
         VerifierPreset("eudi-pid-mdoc", "歐盟數位身分（EUDI）", "個人身分資料 PID（mdoc）", "eu.europa.ec.eudi.pid.1：姓名、出生日期、國籍、發證國與效期", "dcql",
-            mdoc(PID, mapOf(PID to listOf("family_name", "given_name", "birth_date", "nationality", "issuing_country", "expiry_date")))),
-        VerifierPreset("eudi-pid-age", "歐盟數位身分（EUDI）", "PID 年滿 18 歲", "只揭露 age_over_18", "dcql", mdoc(PID, mapOf(PID to listOf("age_over_18")))),
+            mdoc(PID, mapOf(PID to listOf("family_name", "given_name", "birth_date", "nationality", "issuing_country", "expiry_date"))), catalog = "eudi-pid-mdoc"),
+        VerifierPreset("eudi-pid-age", "歐盟數位身分（EUDI）", "PID 年滿 18 歲", "只揭露 age_over_18", "dcql", mdoc(PID, mapOf(PID to listOf("age_over_18"))), catalog = "eudi-pid-mdoc"),
         VerifierPreset("mdl-identity", "行動駕照（ISO 18013-5 mDL）", "駕照身分", "姓名、出生日期、相片、證號、發證機關與效期", "dcql",
-            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "birth_date", "portrait", "document_number", "issuing_country", "issuing_authority", "issue_date", "expiry_date")))),
+            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "birth_date", "portrait", "document_number", "issuing_country", "issuing_authority", "issue_date", "expiry_date"))), catalog = "mdl"),
         VerifierPreset("mdl-driving", "行動駕照（ISO 18013-5 mDL）", "駕駛資格", "姓名、相片、駕駛類別與效期", "dcql",
-            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "portrait", "driving_privileges", "expiry_date")))),
-        VerifierPreset("mdl-age18", "行動駕照（ISO 18013-5 mDL）", "年滿 18 歲", "age_over_18 與相片", "dcql", mdoc(MDL, mapOf(MDL_NS to listOf("age_over_18", "portrait")))),
+            mdoc(MDL, mapOf(MDL_NS to listOf("family_name", "given_name", "portrait", "driving_privileges", "expiry_date"))), catalog = "mdl"),
+        VerifierPreset("mdl-age18", "行動駕照（ISO 18013-5 mDL）", "年滿 18 歲", "age_over_18 與相片", "dcql", mdoc(MDL, mapOf(MDL_NS to listOf("age_over_18", "portrait"))), catalog = "mdl"),
         VerifierPreset("photo-id", "電子護照與 Photo ID", "Photo ID（ISO 23220）", "持卡人以電子護照建立的 Photo ID，附晶片檔案以重做被動驗證", "dcql",
             mdoc(PHOTO_ID, mapOf(PHOTO_NS to listOf("family_name", "given_name", "birth_date", "portrait", "nationality", "issuing_country", "document_number", "expiry_date"),
-                PHOTO_DG to listOf("dg1", "dg2", "sod")))),
-        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel()),
-        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由文件衍生，可附 zkPDF 證明與時戳；要求文件標題與簽章者，可再加上文件內容的欄位", "dcql", document(), claimsInput = true),
+                PHOTO_DG to listOf("dg1", "dg2", "sod"))), catalog = "photo-id"),
+        VerifierPreset("travel-derived", "電子護照與 Photo ID", "護照衍生憑證（SD-JWT VC）", "本錢包由護照晶片衍生，附 DG1、DG2 與 SOD，伺服器重做被動驗證並比對每個欄位", "dcql", travel(), catalog = "travel-derived"),
+        VerifierPreset("document-derived", "文件衍生憑證", "文件衍生憑證（SD-JWT VC）", "本錢包由文件衍生，可附 zkPDF 證明與時戳；要求文件標題與簽章者，可再加上文件內容的欄位", "dcql", document(), claimsInput = true, catalog = "document-derived"),
         VerifierPreset("identity-bundle", "彙整身分憑證", "彙整身分憑證（SD-JWT VC）", "本錢包以持有人的個人資訊為基礎，彙整已有憑證、已簽署與未簽署檔案的身分欄位，證據逐欄列出來源與信任等級。要求姓名、出生日期與身分證號，憑證沒有的欄位改以較少的欄位回答；可再加上其他欄位。屬於持有人衍生", "dcql",
-            identity(), claimsInput = true, holderDerived = true),
+            identity(), claimsInput = true, holderDerived = true, catalog = "identity-bundle"),
         VerifierPreset("bonds-household", BONDS, "戶籍：設籍縣市與設籍月數", "持有人從 MyData 下載的現戶全戶戶籍資料，錢包當場回答是否設籍於指定縣市（可加設籍滿幾個月），不揭露地址、身分證號與家人", "dcql",
             sdJwt(HolderDerivedTypes.household.vct, listOf("registered_in_city")),
             bonds = bonds(HolderDerivedTypes.household, DerivedRule.HOUSEHOLD,
@@ -278,6 +280,7 @@ object VerifierPresets {
                 if (p.typeInput) put("typeInput", true)
                 if (p.claimsInput) put("claimsInput", true)
                 if (p.holderDerived || p.bonds != null) put("holderDerived", true)
+                p.catalog?.let { put("catalog", it) }
                 p.bonds?.let { b ->
                     putJsonObject("bonds") {
                         put("rule", b.rule)
@@ -394,10 +397,15 @@ class StandardVerifier(
         val links: List<WalletLink>,
     ) {
         @Volatile var result: JsonObject? = null
+        /** Whether a wallet fetched the request object: the holder scanned the code or opened the link. */
+        @Volatile var fetched: Boolean = false
         /** The zero-knowledge proofs the answer's checks verified, for the page's browser check. */
         @Volatile var proofs: List<ZkBrowserProof> = emptyList()
         val expiresAt: Instant get() = created + TwdiwVerifier.LIFETIME
         val deadline: Instant get() = expiresAt + TwdiwVerifier.RESULT_KEPT
+
+        /** Still waiting for the holder; an answered or expired session is only kept for its page to read. */
+        fun open(now: Instant): Boolean = result == null && now <= expiresAt
     }
 
     sealed interface Created {
@@ -430,8 +438,11 @@ class StandardVerifier(
         // Capacity is reserved under the same lock as the check, so concurrent requests cannot pass the limits together.
         synchronized(sessions) {
             sessions.values.removeIf { now > it.deadline }
-            if (sessions.size + pending.values.sum() >= limits.maxSessions ||
-                sessions.values.count { it.creator == address } + (pending[address] ?: 0) >= limits.perAddress
+            // Only sessions still waiting for a holder count: an answered, failed or expired one ends there, and its
+            // result is kept a few minutes for the page without holding a place.
+            val open = sessions.values.filter { it.open(now) }
+            if (open.size + pending.values.sum() >= limits.maxSessions ||
+                open.count { it.creator == address } + (pending[address] ?: 0) >= limits.perAddress
             ) {
                 return Created.Refused("Too many open sessions")
             }
@@ -487,13 +498,38 @@ class StandardVerifier(
 
     /** The signed request object of an open link session, or null when it is unknown, expired or answered. */
     fun requestObject(id: String): String? =
-        sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt && it.result == null }?.requestObject
+        sessions[id]?.takeIf { !it.dcApi && it.open(Clock.System.now()) }?.also { it.fetched = true }?.requestObject
+
+    /**
+     * Ends [s] for its page (cancelled, replaced by a new attempt, or the page closed): the holder's wallet can no
+     * longer fetch or answer it, and it stops counting against the limits at once.
+     */
+    fun cancel(s: Session) {
+        sessions.remove(s.id, s)
+    }
+
+    /** The page's view of [s]: waiting, scanned (a wallet fetched the request), done with its result, or expired. */
+    fun state(s: Session): JsonObject = buildJsonObject {
+        val result = s.result
+        put("state", when {
+            result != null -> "done"
+            Clock.System.now() > s.expiresAt -> "expired"
+            s.fetched -> "scanned"
+            else -> "waiting"
+        })
+        result?.let { put("result", it) }
+    }
 
     /** The holder's direct_post. Returns the error to answer with, or null when the response was taken. */
     suspend fun respond(id: String, form: Map<String, String>): String? {
         val s = sessions[id]?.takeIf { !it.dcApi && Clock.System.now() <= it.expiresAt } ?: return "Unknown or expired request"
         val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }.getOrElse { unverifiable(it) }
-        return store(s, verification)
+        val walletError = form["error"] != null
+        // A wallet's error response ends the session only when it carries the request's state.
+        if (walletError && verification.sessionChecks.any { it.name == "state" && it.status == CheckStatus.FAIL }) return "state mismatch"
+        val refused = store(s, verification)
+        // A wallet's error response (it will not answer) is taken: it is the session's answer.
+        return refused.takeUnless { walletError }
     }
 
     /** A Digital Credentials API response (`{"protocol", "data"}`) the page received; returns the result or an error. */
@@ -532,13 +568,15 @@ class StandardVerifier(
         val accepted = v.passedAt(ask.risk) && creds.all { it.third.status == CheckStatus.PASS }
         put("accepted", accepted)
         put("summary", when {
-            v.error != null -> "出示內容無法驗證：" + (v.errorDescription ?: v.error)
+            v.error != null -> WALLET_ERRORS[v.error]?.let { it + (v.errorDescription?.let { d -> "（$d）" } ?: "") }
+                ?: ("出示內容無法驗證：" + (v.errorDescription ?: v.error))
             v.credentials.isEmpty() -> "沒有收到任何證件"
             accepted -> "通過：每一張證件都通過檢查，且符合接受的保證層級"
             v.credentials.any { !it.passedExceptStatus } -> "未通過：有證件沒有通過檢查"
             else -> "未通過：證件不符合接受的保證層級或狀態要求"
         })
         protocol?.let { put("protocol", it) }
+        v.error?.let { put("error", it) }
         put("risk", ask.risk.name)
         put("testEnvironment", v.testEnvironmentOnly)
         put("browserProofs", v.credentials.sumOf { it.browserProofs.size })
@@ -580,6 +618,18 @@ class StandardVerifier(
 
     companion object {
         const val MAX_VALUE = 600
+
+        /**
+         * What the holder's wallet said when it would not answer (OpenID4VP 1.0 section 8.5): the session ends there
+         * instead of waiting until the request expires.
+         */
+        val WALLET_ERRORS = mapOf(
+            "access_denied" to "持卡人拒絕出示，或錢包裡沒有符合要求的證件；這次查驗已結束",
+            "invalid_request" to "持卡人的錢包認為這個請求有誤，沒有出示；這次查驗已結束",
+            "vp_formats_not_supported" to "持卡人的錢包不支援要求的證件格式；這次查驗已結束",
+            "invalid_request_uri_method" to "持卡人的錢包無法以這種方式取得請求；這次查驗已結束",
+            "wallet_unavailable" to "持卡人的錢包目前無法處理請求；這次查驗已結束",
+        )
         const val BONDS_RULE = "bonds_rule"
         private val log = org.slf4j.LoggerFactory.getLogger(StandardVerifier::class.java)
         const val DCQL_MAX_BYTES = 16 shl 10

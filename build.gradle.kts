@@ -73,6 +73,7 @@ dependencies {
     implementation(libs.ktor.server.forwarded.header)
     implementation(libs.ktor.client.java)
     implementation(libs.zxing.core)
+    compileOnly(libs.graalvm.nativeimage)
     runtimeOnly(libs.slf4j.simple)
     testImplementation(kotlin("test"))
     // The wallet's test fixtures: the local HTTPS target and the synthetic record page zkTLS proves.
@@ -307,6 +308,8 @@ graalvmNative {
             // JNA reads native.encoding (Cp1252 and other code pages on Windows) at startup; without every charset in
             // the image it warns with UnsupportedCharsetException and falls back to UTF-8.
             "-H:+AddAllCharsets",
+            // Registers BouncyCastle's algorithm classes, which its provider creates by reflection.
+            "--features=diw.server.BouncyCastleFeature",
         )
         resources.autodetect()
     }
