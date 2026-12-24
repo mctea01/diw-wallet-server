@@ -288,8 +288,8 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 聯盟成員除了互信，也可以替彼此回應無狀態的功能。只有 `play-integrity` 與 `oprf` 可以代理：它們是一問一答、不綁定服務端自己的身分；中繼、zkTLS、行動自然人憑證、zkPassport 證明工作與轉送信箱都有狀態或綁定這台服務端的金鑰，不代理。代理的端點就是功能原本的端點（3.8、3.12），另加 `GET /federation/v1/feature/<功能>` 回應該功能在 `/info` 的區塊。
 
-- 往上轉（`federation_forward`）：錢包呼叫的功能列在這裡時，服務端先以自己的規則核對錢包（該功能的權杖，或 `play_integrity_public`），再依序轉給 `federation_forward_anchors`（未設定時為 `federation_authority_hints`）；前一個連不上、回 5xx、401、403 或 404 就換下一個，這就是替代錨點。全部失敗時，本機有這個功能就自己回應並加標頭 `DIW-Federation-Fallback: local`（暫時自行回應），沒有就回 503 `federation_unavailable`。
-- 分派（`federation_share`）：收到成員的代理請求時，本機有該功能就回應；沒有而自己是上級時，依下級檔案的順序找 Entity Configuration 的 `shared_features` 含有該功能、且以登錄的金鑰簽署的下級，轉給它；都沒有時，若該功能也在自己的 `federation_forward`，再往自己的上級轉（不回給來源）。最多 3 跳。
+- 往上轉（`federation_forward`）：錢包呼叫的功能列在這裡時，服務端先以自己的規則核對錢包（該功能的權杖，或 `play_integrity_public`），再依序轉給 `federation_forward_anchors`（未設定時為 `federation_authority_hints`）；前一個連不上、回 5xx、401、403 或 404（OPRF 的 `unknown_key` 除外，它照原樣回給錢包）就換下一個，這就是替代錨點。全部失敗時，本機有這個功能就自己回應並加標頭 `DIW-Federation-Fallback: local`（暫時自行回應），沒有就回 503 `federation_unavailable`。
+- 分派（`federation_share`）：收到成員的代理請求時，本機有該功能就回應；沒有而自己是上級時，依下級檔案的順序找 Entity Configuration 的 `shared_features` 含有該功能、且 Entity Configuration 能以下級檔案登錄的金鑰驗證的下級，轉給它；都沒有時，若該功能也在自己的 `federation_forward`，再往自己的上級轉（不回給來源）。最多 3 跳。
 - 請求簽章：每次轉送都帶 `DIW-Federation-Request` 標頭，是以聯盟金鑰簽的 JWS（`typ` 為 `diw-forward+jwt`），內容 `iss`（轉送者）、`aud`（收件者的 Entity Identifier）、`iat`、`exp`（60 秒）、`jti`、`htm`、`htu`（路徑）、`bsh`（內文 SHA-256，base64url）、`hop`、`cid`。收件者只接受登錄在自己下級檔案的成員（用檔案裡的金鑰）與自己的上級（讀取並驗證其 Entity Configuration），核對對象、時間、方法、路徑與內文，`jti` 只能用一次。
 - 次數上限：收件者以 `federation:<轉送者>:<cid>` 計算該功能原本的每位址上限；`cid` 是第一個服務端以自己的 Entity Identifier 與錢包位址算出的雜湊前 16 位元組，回應的成員看不到錢包的位址。
 - `/info`：往上轉的功能以上級回應的區塊為準（所有成員公布同一把 OPRF 公鑰與 Play Integrity 金鑰雜湊），取不到時用本機的；有區塊才列入 `features`。`playIntegrity.public` 永遠是這台服務端自己的設定。區塊保留 10 分鐘。

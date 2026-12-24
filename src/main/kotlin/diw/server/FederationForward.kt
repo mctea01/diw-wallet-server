@@ -248,11 +248,11 @@ class FederationForwarder(
         .filter { it.entityId != except && it.entityId != federation.entityId }
         .filter { s ->
             val ec = configuration(s.entityId) ?: return@filter false
-            val enrolled = (s.jwks["keys"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("kid") }.orEmpty()
-            // Its configuration must be signed with a key the operator enrolled, not only with its own.
-            val own = ec.jwks.mapNotNull { it.str("kid") }
+            // Its configuration must verify with a key the operator enrolled, not only with the keys it lists itself.
+            val enrolled = (s.jwks["keys"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+            if (runCatching { ec.verifyWith(enrolled) }.isFailure) return@filter false
             val shared = (ec.metadata[Federation.SERVER_TYPE] as? JsonObject)?.get("shared_features") as? JsonArray
-            own.any { it in enrolled } && shared.orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == feature }
+            shared.orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == feature }
         }
         .map { it.entityId }
 
@@ -280,12 +280,25 @@ class FederationForwarder(
                 setBody(body)
             }
         }
-        val final = r.status.value in 200..299 || r.status == HttpStatusCode.BadRequest || r.status == HttpStatusCode.TooManyRequests
-        if (final) FeatureReply(r.status, r.bodyAsText()) else null
+        val text = r.bodyAsText()
+        if (answers(r.status, text)) FeatureReply(r.status, text) else null
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Whether [status] with [body] is the feature's own answer, passed back to the wallet as it is: success, a refused
+     * request, the rate limit or OPRF's unknown key. Anything else (unreachable, refused member, no route, server
+     * error) means trying the next member.
+     */
+    private fun answers(status: HttpStatusCode, body: String): Boolean = when {
+        status.value in 200..299 || status == HttpStatusCode.BadRequest || status == HttpStatusCode.TooManyRequests -> true
+        status == HttpStatusCode.NotFound -> runCatching {
+            ((DiwJson.parseToJsonElement(body) as JsonObject)["error"] as? JsonPrimitive)?.contentOrNull == "unknown_key"
+        }.getOrDefault(false)
+        else -> false
     }
 
     private suspend fun token(target: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int): String {
