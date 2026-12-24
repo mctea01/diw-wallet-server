@@ -104,6 +104,8 @@ object Forwardable {
 
     fun infoPath(feature: String) = INFO + feature
 
+    fun isInfo(path: String) = path.startsWith(INFO)
+
     val endpoints: Map<String, List<FeatureEndpoint>> = mapOf(
         ServerConfig.FEATURE_PLAY_INTEGRITY to listOf(
             FeatureEndpoint(HttpMethod.Get, "/integrity/v1/config"),
@@ -742,6 +744,8 @@ fun Application.federationIntercept(server: Server) {
     val forwarder = server.forwarder ?: return
     intercept(ApplicationCallPipeline.Plugins) {
         val signed = call.request.header(Forwardable.HEADER) ?: return@intercept
+        // Feature info blocks are answered by infoRoute, which checks the request itself (once, as its id is single use).
+        if (Forwardable.isInfo(call.request.path())) return@intercept
         val feature = Forwardable.featureOf(call.request.path())?.takeIf { it in server.ownRouteFeatures } ?: return@intercept
         val caller = forwarder.verify(signed, call.request.httpMethod, call.request.uri)
         val bodiless = call.request.httpMethod == HttpMethod.Get || call.request.httpMethod == HttpMethod.Delete
