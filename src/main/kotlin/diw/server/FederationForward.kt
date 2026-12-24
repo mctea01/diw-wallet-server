@@ -214,7 +214,7 @@ class FederationForwarder(
     private val configurations = ConcurrentHashMap<String, Pair<Long, EntityStatement>>()
     private val infos = ConcurrentHashMap<String, Pair<Long, JsonObject>>()
     private val failures = ConcurrentHashMap<String, Long>()
-    private val homes = ConcurrentHashMap<String, String>()
+    private val holders = ConcurrentHashMap<String, Pair<Long, String>>()
     private val seen = HashMap<String, Long>()
     private val random = SecureRandom()
 
@@ -222,20 +222,25 @@ class FederationForwarder(
     fun clientId(address: String): String = b64(sha256("${federation.entityId}|$address").copyOf(16))
 
     /**
-     * A request for [feature] this server sends on: to the member that answered the last one first (so a job or
-     * session keeps reaching the member that holds it), then to subordinates that share it, then to the superiors in
-     * order. Null when none answers.
+     * A request for [feature] this server sends on: a job or session goes to the member that created it, anything
+     * else to subordinates that share the feature and then to the superiors in order. Null when none answers.
      */
     suspend fun delegate(feature: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int = 1, except: String? = null): FeatureReply? {
         if (hop > MAX_HOPS) return null
         val tried = HashSet<String>()
         suspend fun attempt(target: String): FeatureReply? {
             if (target == except || target == federation.entityId || !tried.add(target)) return null
-            return send(target, method, path, body, client, hop)?.also { homes[feature] = target }
+            return send(target, method, path, body, client, hop)?.also { remember(feature, path, it, target) }
         }
-        homes[feature]?.let { home -> attempt(home)?.let { return it } }
+        val subordinates = federation.subordinates()
+        // The member holding a job or session, while it is still enrolled and shares the feature (or is a superior).
+        holder(feature, path)?.let { target ->
+            val sub = subordinates.firstOrNull { it.entityId == target }
+            val valid = if (sub != null) shares(sub, feature) else feature in config.federation.forward && target in config.federation.anchors
+            if (valid) attempt(target)?.let { return it } else holders.remove(feature + " " + objectId(path))
+        }
         // Each subordinate is checked just before it is tried, so a healthy provider answers without waiting for others.
-        for (sub in federation.subordinates()) {
+        for (sub in subordinates) {
             if (sub.entityId in tried || sub.entityId == except || !shares(sub, feature)) continue
             attempt(sub.entityId)?.let { return it }
         }
@@ -243,6 +248,27 @@ class FederationForwarder(
         for (anchor in config.federation.anchors) attempt(anchor)?.let { return it }
         return null
     }
+
+    /** The member that created the job or session [path] names, kept for an hour after it was created. */
+    private fun holder(feature: String, path: String): String? {
+        val id = objectId(path) ?: return null
+        val (at, target) = holders[feature + " " + id] ?: return null
+        return target.takeIf { clock.now().epochSeconds - at < HOLDER_SECONDS }
+    }
+
+    /** Notes which member created a job or session, from the id in its answer to a create request. */
+    private fun remember(feature: String, path: String, reply: FeatureReply, target: String) {
+        if (feature !in Forwardable.ownRoutes || objectId(path) != null || reply.status.value !in 200..299) return
+        val o = runCatching { DiwJson.parseToJsonElement(reply.body) as JsonObject }.getOrNull() ?: return
+        val id = (o["id"] as? JsonPrimitive ?: o["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
+        val now = clock.now().epochSeconds
+        if (holders.size > 10_000) holders.entries.removeIf { now - it.value.first >= HOLDER_SECONDS }
+        holders[feature + " " + id] = now to target
+    }
+
+    /** The job or session id in [path] (`/zkpassport/v1/jobs/<id>`, `/api/zkp/sessions/<id>/...`), or null. */
+    private fun objectId(path: String): String? =
+        OBJECT.find(path.substringBefore('?'))?.groupValues?.get(1)
 
     /**
      * A member's request for [feature] this server has no answer to, sent on as [delegate] does but never back to the
@@ -394,6 +420,8 @@ class FederationForwarder(
         private const val INFO_SECONDS = 600L
         private const val CONFIGURATION_SECONDS = 3600L
         private const val FAILURE_SECONDS = 60L
+        private const val HOLDER_SECONDS = 3600L
+        private val OBJECT = Regex("^/(?:zkpassport/v1/jobs|api/zkp/(?:sessions|response))/([^/]+)")
         private const val CONFIGURATION_TIMEOUT_MS = 3_000L
 
         private fun sha256(text: String) = MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray())
