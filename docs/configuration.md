@@ -56,7 +56,7 @@
 - 存取權杖：設定只存 SHA-256（`DIW_ZKTLS_TOKEN_SHA256`，可用逗號列多個，方便輪換）。權杖本身交給要使用這台主機的人，填進錢包，或由錢包「分享設定」時勾選一併分享。
 - 行動自然人憑證 SP（`twfido`）：`DIW_TWFIDO_SERVICE_ID` 與 `DIW_TWFIDO_AES_KEY`（內政部核發，AES 金鑰為 base64 的 32 位元組）、`DIW_TWFIDO_TOKEN_SHA256`（未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`；錢包只填一個權杖，兩者都要含錢包用的那個），測試帳號另設 `DIW_TWFIDO_ENVIRONMENT=uat`。AES 金鑰和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。
 - OPRF 金鑰（`oprf`）：`diw-server oprf-keygen` 印出新金鑰（`DIW_OPRF_KEY=0x…`，有原生 OPRF 時一併印出公鑰），和其他秘密一樣只放在權限 0600 的 `server.conf`（或平台的 secret）。`DIW_OPRF_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。換鑰時改 `DIW_OPRF_KEY_ID`；換鑰後所有加鹽識別碼都會改變，舊的不再對得上。
-- Play Integrity（`play-integrity`）：在 Play Console「Play Integrity API」的傳統要求選擇自行管理回應加密金鑰，下載後把解密金鑰與驗證金鑰（都是 base64）及連結的 Cloud 專案編號設為 `DIW_PLAY_INTEGRITY_DECRYPTION_KEY`、`DIW_PLAY_INTEGRITY_VERIFICATION_KEY`、`DIW_PLAY_INTEGRITY_CLOUD_PROJECT`（步驟見錢包 `docs/google-play.md` 3.2）。三個值都只放 secret，不要提交；套件名稱不是 `diw.wallet.app` 時設 `DIW_PLAY_INTEGRITY_PACKAGE`。`DIW_PLAY_INTEGRITY_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`。
+- Play Integrity（`play-integrity`）：在 Play Console「Play Integrity API」的傳統要求選擇自行管理回應加密金鑰，下載後把解密金鑰與驗證金鑰（都是 base64）及連結的 Cloud 專案編號設為 `DIW_PLAY_INTEGRITY_DECRYPTION_KEY`、`DIW_PLAY_INTEGRITY_VERIFICATION_KEY`、`DIW_PLAY_INTEGRITY_CLOUD_PROJECT`（步驟見錢包 `docs/google-play.md` 3.2）。三個值都只放 secret，不要提交；套件名稱不是 `diw.wallet.app` 時設 `DIW_PLAY_INTEGRITY_PACKAGE`。`DIW_PLAY_INTEGRITY_TOKEN_SHA256` 未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`；要讓其他人的錢包免權杖使用，見第 6 節的 `DIW_PLAY_INTEGRITY_PUBLIC`。
 - 網頁查驗端（`verifier`）：DID 金鑰在 `verifier_key_dir/verifier-key.pem`；標準查驗用的 X.509 金鑰與憑證預設就是 zkTLS 的簽章金鑰（啟用 `zktls` 時），錢包加入信任後標準查驗也顯示 T2；沒有 zkTLS 時在 `verifier_key_dir/x509.pem`（SAN 為 `public_url` 的主機名，`signing_generate=false` 時每次啟動另產生），這時 `/info` 的 `signing` 列出它的根憑證供錢包比對。也可以 `diw-server keygen <檔案> <對外網址>` 產生後把 PEM 放進 `DIW_VERIFIER_X509_PEM`（優先於上述兩者；與 zkTLS 的根不同時，錢包要另外信任它）。換鑰會改變 `x509_hash` 的 client_id 與頁尾的根憑證指紋。
 - 金鑰、權杖與憑證從不寫入 log。
 
@@ -68,7 +68,75 @@
 4. 自己當上級：準備 `federation_subordinates_file`（JSON：`{"subordinates":[{"entity_id":..., "jwks":{...}, "entity_types":[...]}]}`），每個下級可用 `diw-server federation-enroll <entity_id>` 讀取並檢查其 Entity Configuration，印出要加入的項目；加入前請和下級的業者比對金鑰指紋。檔案修改後不必重啟。
 5. 在錢包「信任錨點」頁的「OpenID Federation 信任錨點」加入 Trust Anchor 後，加入這台服務端時，錢包會解析信任鏈，確認聯盟登錄的根憑證指紋與網頁查驗端 DID 和服務端回報的相同，就不必逐字比對；不同時拒絕信任。
 
-## 6. 錢包端
+聯盟只決定錢包信不信任某台服務端，與 Play Integrity、OPRF 等功能誰能使用無關（見第 6 節）。
+
+### 5.1 範例：一台常駐的輕量主機，之後再加全功能主機
+
+情境：常駐的只有一台輕量 VPS（`https://lite.example.org`），之後才會在 Cloud Run 架全功能服務（`https://diw.example.org`），希望自己架的服務端都屬於以 `https://diw.example.org` 為 Trust Anchor 的聯盟。
+
+錢包會釘選 Trust Anchor 的 Entity Identifier 與公鑰，所以這兩樣從一開始就要固定：先在 VPS 上跑一個只做聯盟的執行個體，用 `diw.example.org` 這個名字與一把之後會搬走的金鑰。
+
+1. DNS：`diw.example.org` 先指向這台 VPS（經 Cloudflare 代理時，SSL 模式用「完整（嚴格）」）。
+2. 在 VPS 新增第二份設定 `/etc/diw-server/anchor.conf`（權限 0600），只開 `federation`：
+
+   ```
+   DIW_PUBLIC_URL=https://diw.example.org
+   DIW_FEATURES=federation
+   DIW_LISTEN_PORT=8081
+   DIW_DATA_DIR=/var/lib/diw-anchor
+   DIW_FEDERATION_ORGANIZATION_NAME=<組織名稱>
+   DIW_FEDERATION_SUBORDINATES_FILE=/etc/diw-server/subordinates.json
+   ```
+
+   `subordinates.json` 先寫 `{"subordinates":[]}`。
+3. 第二個 systemd 服務：把 `deploy/systemd/diw-server.service` 複製成 `/etc/systemd/system/diw-anchor.service`，改三處：`StateDirectory=diw-anchor`、加一行 `Environment=DIW_CONFIG=/etc/diw-server/anchor.conf`、`ExecStartPre` 結尾的設定檔改成 `/etc/diw-server/anchor.conf`。記憶體上限可降到 `MemoryMax=300M`。`systemctl enable --now diw-anchor` 後，第一次啟動會產生 `/var/lib/diw-anchor/federation.pem`。
+4. Caddy 依主機名稱轉給兩個執行個體，`/etc/caddy/Caddyfile` 改成兩個站台：
+
+   ```
+   lite.example.org {
+   	encode zstd gzip
+   	reverse_proxy 127.0.0.1:8080
+   }
+   diw.example.org {
+   	encode zstd gzip
+   	reverse_proxy 127.0.0.1:8081
+   }
+   ```
+
+   用 compose 時，同理再加一個服務（另一份 env_file 與資料卷），Caddyfile 指向各自的容器。
+5. 輕量主機（原本的 `server.conf`）：`DIW_FEATURES` 加 `federation`，設 `DIW_FEDERATION_AUTHORITY_HINTS=https://diw.example.org`，重新啟動。
+6. 登錄下級：在 VPS 上執行 `DIW_CONFIG=/etc/diw-server/anchor.conf /opt/diw-server/bin/diw-server federation-enroll https://lite.example.org`，確認印出的指紋與 `diw-server federation-jwks`（輕量主機的設定）的金鑰相同，把輸出的項目加進 `subordinates.json` 的陣列。不必重新啟動。
+7. 錢包：在「OpenID Federation 信任錨點」加入 `https://diw.example.org`，與 `diw-server federation-enroll https://diw.example.org` 印出的指紋比對後加入。之後加入輕量主機時，錢包會沿聯盟確認，不必逐字比對根憑證指紋。
+8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失或更換時，每個錢包都要重新加入 Trust Anchor。
+
+之後搬到 Cloud Run：
+
+1. 把 `federation.pem` 的內容放進全功能服務設定的 `DIW_FEDERATION_KEY_PEM`（secret），`subordinates.json` 以另一個 secret 掛載並以 `DIW_FEDERATION_SUBORDINATES_FILE` 指向它；`DIW_PUBLIC_URL` 維持 `https://diw.example.org`。
+2. Cloud Run 綁定自訂網域 `diw.example.org`，確認 `https://diw.example.org/.well-known/openid-federation` 由新服務回應後，再把 DNS 改過去。
+3. 停掉 VPS 上的 `diw-anchor`，從 Caddyfile 移除該站台。Entity Identifier 與金鑰都沒變，錢包與下級不必重新設定。
+4. 之後每次修改下級清單都要更新該 secret 並部署新版本。
+
+不想讓 Trust Anchor 跟著某台服務端，也可以用一個專給聯盟的網域（例如 `federation.example.org`）長期放在常駐主機上，全功能服務端與輕量主機都當它的下級。
+
+## 6. 讓其他人的錢包使用 Play Integrity
+
+官方 zkPassport Android 電路的權杖是 Google 以 App 擁有者在 Play Console 的金鑰加密與簽署的，只有持有該 App 解密金鑰的服務端能解開。所以：
+
+- 使用本專案 App（`diw.wallet.app`）的人，只能用 App 擁有者的服務端解開；其他人自架的服務端無法替這個 App 解碼。
+- Fork 改用自己的套件名稱時，要在自己的 Play Console 啟用 Play Integrity，設定自己的三個 secret（第 4 節），解開的就是自己 App 的權杖。
+
+App 擁有者要讓別人的錢包也能使用時，在設定 `play-integrity` 的服務端加上：
+
+```
+DIW_PLAY_INTEGRITY_PUBLIC=true
+```
+
+- `/integrity/v1/config` 與 `/integrity/v1/decode` 不再需要存取權杖；仍只解開 `DIW_PLAY_INTEGRITY_PACKAGE` 的權杖，並受 `DIW_PLAY_INTEGRITY_PER_ADDRESS` 與 `DIW_PLAY_INTEGRITY_TOTAL` 限制。
+- 開啟後任何人都能讀到 Cloud 專案編號（錢包向 Google 要權杖需要它），兩把金鑰仍只在 secret。專案編號被他人拿去要權杖會用掉你的每日配額，所以預設關閉，需要時再開。
+- `/info` 的 `playIntegrity` 會多一個 `"public": true`。
+- 這與信任聯盟無關：錢包在「零知識證明」設定的「Play Integrity 服務」另外填這台服務端的網址即可，不必信任它、也不必是錢包的正式服務端。查驗端以這台服務端 `/info` 的 `playIntegrity.keyHash` 核對。
+
+## 7. 錢包端
 
 在錢包設定的「零知識證明」頁的「正式服務端」填入 `https://<你的網域>`，同一個網址用於中繼、zkTLS 查驗主機與年齡查驗主機。啟用 `zktls` 時：
 

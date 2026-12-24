@@ -151,6 +151,8 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_PLAY_INTEGRITY_PACKAGE=diw.wallet.app
 # SHA-256 of the tokens that may use Play Integrity; defaults to zktls_token_sha256.
 # DIW_PLAY_INTEGRITY_TOKEN_SHA256=
+# Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private. Default: false.
+# DIW_PLAY_INTEGRITY_PUBLIC=false
 # Tokens decoded for one client address per hour. Default: 20.
 # DIW_PLAY_INTEGRITY_PER_ADDRESS=20
 # Tokens decoded in all per hour. Default: 2000.

@@ -3,6 +3,7 @@ package diw.server
 import diw.wallet.core.util.DiwJson
 import diw.wallet.core.zk.native.bindings.zkpassportIntegrityKeyHash
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
 import io.ktor.server.routing.Route
@@ -39,6 +40,7 @@ data class IntegrityLimits(val perAddress: Int = 20, val total: Int = 2000, val 
  * the server token, requests a classic token bound to its signed statement, and the server opens the token (A256KW and
  * A256GCM) and checks Google's ES256 signature. The answer holds what the circuit proves over: the signed payload, its
  * signature and the verification key, so only the owner's wallet sees the key; `/info` publishes its hash alone.
+ * With `play_integrity_public` any wallet may use the endpoints without the token (the project number is then public).
  */
 class IntegrityHost(
     private val decryptionKey: ByteArray,
@@ -173,16 +175,18 @@ class IntegrityHost(
     }
 }
 
-fun Route.integrityRoutes(host: IntegrityHost, tokenHashes: List<ByteArray>) {
+fun Route.integrityRoutes(host: IntegrityHost, tokenHashes: List<ByteArray>, public: Boolean = false) {
+    // Public mode lets any wallet in; decode still takes only tokens for the configured package, within the limits.
+    fun ApplicationCall.allowed() = public || bearerMatches(request.header("Authorization"), tokenHashes)
     get("/integrity/v1/config") {
-        if (!bearerMatches(call.request.header("Authorization"), tokenHashes)) {
+        if (!call.allowed()) {
             call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
             return@get
         }
         call.respondJson(host.config())
     }
     post("/integrity/v1/decode") {
-        if (!bearerMatches(call.request.header("Authorization"), tokenHashes)) {
+        if (!call.allowed()) {
             call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
             return@post
         }

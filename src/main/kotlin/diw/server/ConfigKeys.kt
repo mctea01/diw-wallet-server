@@ -109,6 +109,10 @@ object ConfigKeys {
             ConfigKey("play_integrity_verification_key", null, "Response verification key from Play Console (base64); required with play-integrity.", secret = true),
             ConfigKey("play_integrity_package", "diw.wallet.app", "Package name of the app the tokens are for."),
             ConfigKey("play_integrity_token_sha256", null, "SHA-256 of the tokens that may use Play Integrity; defaults to zktls_token_sha256."),
+            ConfigKey(
+                "play_integrity_public", "false",
+                "Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private.",
+            ),
             ConfigKey("play_integrity_per_address", "20", "Tokens decoded for one client address per hour."),
             ConfigKey("play_integrity_total", "2000", "Tokens decoded in all per hour."),
         ),

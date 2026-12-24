@@ -447,7 +447,12 @@ fun Application.module(server: Server) {
                 server.oprf?.publicKey?.let { pk -> put("oprf", buildJsonObject { put("keyId", server.oprf.keyId); put("pk", pk) }) }
                 // The app and key hash verifiers accept zkPassport's Android FaceMatch under; the key itself stays private.
                 server.integrity?.keyHash?.let { hash ->
-                    put("playIntegrity", buildJsonObject { put("appId", server.integrity.packageName); put("keyHash", hash) })
+                    put("playIntegrity", buildJsonObject {
+                        put("appId", server.integrity.packageName)
+                        put("keyHash", hash)
+                        // Wallets of other servers may open their tokens here without an access token.
+                        if (server.config.playIntegrityPublic) put("public", true)
+                    })
                 }
                 // Whether this server can prove zkPassport requests for its owner's wallet (DESIGN 3.9).
                 server.zkPassport?.let {
@@ -477,7 +482,7 @@ fun Application.module(server: Server) {
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }
         server.oprf?.let { oprfRoutes(it, server.config.oprfTokenHashes) }
-        server.integrity?.let { integrityRoutes(it, server.config.playIntegrityTokenHashes) }
+        server.integrity?.let { integrityRoutes(it, server.config.playIntegrityTokenHashes, server.config.playIntegrityPublic) }
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
         server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs) }
     }

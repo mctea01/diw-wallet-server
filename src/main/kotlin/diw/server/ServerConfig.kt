@@ -114,6 +114,8 @@ data class ServerConfig(
     val playIntegrityPackage: String = DEFAULT_PACKAGE,
     /** SHA-256 of the tokens that may use Play Integrity; defaults to the zkTLS tokens. */
     val playIntegrityTokenHashes: List<ByteArray> = emptyList(),
+    /** Whether any wallet may use Play Integrity without a token (only for [playIntegrityPackage], within the limits). */
+    val playIntegrityPublic: Boolean = false,
     val playIntegrityLimits: IntegrityLimits = IntegrityLimits(),
     /** SHA-256 of the tokens that may open OpenID4VP mailbox sessions; defaults to the zkTLS tokens. */
     val oid4vpTokenHashes: List<ByteArray> = emptyList(),
@@ -210,6 +212,7 @@ data class ServerConfig(
             "play_integrity_verification_key" to secret(playIntegrity?.verificationKey),
             "play_integrity_package" to playIntegrityPackage,
             "play_integrity_token_sha256" to hex(playIntegrityTokenHashes),
+            "play_integrity_public" to playIntegrityPublic.toString(),
             "play_integrity_per_address" to playIntegrityLimits.perAddress.toString(),
             "play_integrity_total" to playIntegrityLimits.total.toString(),
             "oid4vp_token_sha256" to hex(oid4vpTokenHashes),
@@ -378,6 +381,7 @@ data class ServerConfig(
             }
             val integrityTokens = hashes("play_integrity_token_sha256").ifEmpty { tokenHashes }
             val integrityPackage = str("play_integrity_package") ?: DEFAULT_PACKAGE
+            val integrityPublic = bool("play_integrity_public", false)
             require(IntegrityHost.validPackage(integrityPackage)) { "play_integrity_package must be an Android package name" }
             val integrity = if (FEATURE_PLAY_INTEGRITY !in features) null else {
                 // Checked here so a wrong value stops the start; the values themselves are never printed.
@@ -391,7 +395,9 @@ data class ServerConfig(
                 require(verification != null && IntegrityHost.verificationKey(verification) != null) {
                     "The play-integrity feature needs play_integrity_verification_key (Play Console response verification key, base64)"
                 }
-                require(integrityTokens.isNotEmpty()) { "The play-integrity feature needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
+                require(integrityPublic || integrityTokens.isNotEmpty()) {
+                    "The play-integrity feature needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it), or play_integrity_public=true"
+                }
                 PlayIntegrity(project.trim(), decryption.trim(), verification.trim())
             }
             val oid4vpTokens = hashes("oid4vp_token_sha256").ifEmpty { tokenHashes }
@@ -498,6 +504,7 @@ data class ServerConfig(
                 playIntegrity = integrity,
                 playIntegrityPackage = integrityPackage,
                 playIntegrityTokenHashes = integrityTokens,
+                playIntegrityPublic = integrityPublic,
                 playIntegrityLimits = IntegrityLimits(
                     perAddress = int("play_integrity_per_address", 20, 1..10_000),
                     total = int("play_integrity_total", 2000, 1..1_000_000),

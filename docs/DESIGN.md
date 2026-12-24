@@ -256,13 +256,13 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| GET | `/integrity/v1/config` | 需 `Authorization: Bearer <權杖>`；回 `{cloud_project, package_name}`，錢包以它送傳統要求 |
-| POST | `/integrity/v1/decode` | 需 `Bearer <權杖>`；JSON `{token}`，回 `{payload, signature, key}`（base64），即電路要證明的簽署內容、簽章與驗證公鑰座標 |
+| GET | `/integrity/v1/config` | 需 `Authorization: Bearer <權杖>`（公開模式不需要）；回 `{cloud_project, package_name}`，錢包以它送傳統要求 |
+| POST | `/integrity/v1/decode` | 需 `Bearer <權杖>`（公開模式不需要）；JSON `{token}`，回 `{payload, signature, key}`（base64），即電路要證明的簽署內容、簽章與驗證公鑰座標 |
 
 - 權杖為 JWE（A256KW、A256GCM）包住 JWS（ES256）。服務端以解密金鑰解開，以驗證金鑰核對 Google 的簽章；JWS 標頭必須是 `{"alg":"ES256"}`（電路以這個標頭重組簽署內容），套件名稱須相符，時間戳須在 15 分鐘內，內容最多 1024 位元組（電路欄位上限）。不符時回 400 與原因碼（`integrity_token`、`integrity_signature`、`integrity_header`、`integrity_package`、`integrity_stale`、`integrity_size`）。
 - 公開的 `/info` 只列 `playIntegrity: {appId, keyHash}`：`keyHash` 是驗證公鑰的 `poseidon2_hash_packed`（電路的完整性公鑰雜湊），查驗端以它核對證明。專案編號與公鑰本身只給持權杖的錢包。
 - 雜湊由原生程式庫的 `zkpassport_integrity_key_hash` 計算，只需要 `oprf` 功能，相容版即可；程式庫算不出來時啟動紀錄警告、`/healthz` 回 503，`/info` 不列 `playIntegrity`。
-- 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`），每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
+- 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`）；`play_integrity_public=true` 時任何錢包免權杖使用（仍只收設定的套件，`/info` 的 `playIntegrity` 加 `"public": true`，專案編號因此公開），與信任聯盟無關。每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
 
 ## 4. 金鑰與信任
 

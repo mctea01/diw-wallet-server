@@ -195,4 +195,22 @@ class IntegrityHostTest {
         assertEquals(HttpStatusCode.BadRequest, stale.status)
         assertTrue("integrity_stale" in stale.bodyAsText())
     }
+
+    @Test
+    fun publicModeTakesNoTokenButOnlyThePackage() = testApplication {
+        val config = ServerConfig.from(settings(mapOf("play_integrity_public" to "true")) - "play_integrity_token_sha256")
+        assertTrue(config.playIntegrityPublic)
+        assertEquals("true", config.effective()["play_integrity_public"])
+        val server = Server(config)
+        application { module(server) }
+        assertEquals(HttpStatusCode.OK, client.get("/integrity/v1/config").status)
+        suspend fun decode(payload: String) = client.post("/integrity/v1/decode") {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("token", jwe(jws(payload))) }.toString())
+        }
+        assertEquals(HttpStatusCode.OK, decode(payload(at = Clock.System.now())).status)
+        val other = decode(payload(packageName = "other.app", at = Clock.System.now()))
+        assertEquals(HttpStatusCode.BadRequest, other.status)
+        assertTrue("integrity_package" in other.bodyAsText())
+    }
 }
