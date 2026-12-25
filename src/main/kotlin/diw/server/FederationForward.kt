@@ -433,7 +433,7 @@ class FederationForwarder(
         capabilities[anchor]?.takeIf { now - it.first < if (it.second.isEmpty()) FAILURE_SECONDS else INFO_SECONDS }?.let { return it.second }
         val features = try {
             withTimeout(CONFIGURATION_TIMEOUT_MS) {
-                val r = http.get(anchor.trimEnd('/') + Forwardable.CAPABILITIES_PATH + "?hop=" + hop)
+                val r = http.get(endpoint(anchor) + Forwardable.CAPABILITIES_PATH + "?hop=" + hop)
                 val o = DiwJson.parseToJsonElement(r.bodyAsText()) as JsonObject
                 (o["features"] as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.filter { it in ServerConfig.FORWARDABLE_FEATURES }.toSet()
             }
@@ -514,6 +514,16 @@ class FederationForwarder(
         return shared.orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
     }
 
+    /**
+     * Where [entityId] takes requests: the public_url its Entity Configuration advertises, which may differ from its
+     * Entity Identifier; the identifier itself when it advertises none. Answers are still checked against its keys.
+     */
+    private suspend fun endpoint(entityId: String): String {
+        val server = configuration(entityId)?.metadata?.get(Federation.SERVER_TYPE) as? JsonObject
+        val url = (server?.get("public_url") as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        return (url ?: entityId).trimEnd('/')
+    }
+
     /** [entityId]'s verified Entity Configuration, kept until it expires or for an hour; a failure is kept a minute. */
     private suspend fun configuration(entityId: String): EntityStatement? {
         val now = clock.now().epochSeconds
@@ -539,7 +549,7 @@ class FederationForwarder(
     private suspend fun send(target: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int, capable: Boolean): FeatureReply? = try {
         val jti = b64(ByteArray(16).also(random::nextBytes))
         val token = token(target, jti, method, path, body, client, hop, capable)
-        val r = http.request(target.trimEnd('/') + path) {
+        val r = http.request(endpoint(target) + path) {
             this.method = method
             header(Forwardable.HEADER, token)
             if (body != null) {

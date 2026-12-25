@@ -226,10 +226,12 @@ class Server(
 
     /**
      * The `/info` block of a forwardable [feature]: the federation's for a feature in federation_forward (so every
-     * member publishes the same key), otherwise or when no member answers this server's own.
+     * member publishes the same key), otherwise or when no member answers this server's own. A feature this server runs
+     * on its own routes always answers locally, so its own block stays.
      */
     suspend fun featureInfo(feature: String): JsonObject? {
         val own = localInfo(feature)
+        if (feature in ownRouteFeatures) return own
         val f = forwarder ?: return own
         return if (feature in config.federation.forward) f.infoBlock(feature) ?: own else own
     }
