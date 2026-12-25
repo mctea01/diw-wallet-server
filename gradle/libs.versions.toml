@@ -1,6 +1,6 @@
 [versions]
 kotlin = "2.4.21"
-ktor = "3.6.2"
+ktor = "3.6.3"
 coroutines = "1.11.0"
 serialization = "1.13.0"
 # Kept in step with the wallet (wallet/gradle/libs.versions.toml).
