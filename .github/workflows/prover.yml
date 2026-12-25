@@ -249,6 +249,8 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace nativeCompile
       - name: The executable on ${{ matrix.platform }}
         run: bash smoke.sh 18090 "build/native/nativeCompile/diw-server${{ matrix.exe }}"
+      - name: Signature algorithms in the executable on ${{ matrix.platform }}
+        run: '"build/native/nativeCompile/diw-server${{ matrix.exe }}" crypto-check'
       - name: Package
         run: |
           # version.properties and the commit count (tools/app-version.sh); on a tag it equals the tag.

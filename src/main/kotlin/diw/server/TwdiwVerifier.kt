@@ -164,6 +164,8 @@ class TwdiwVerifier(
 
     class Session(val id: String, val token: String, val nonce: String, val ask: VerifierAsk, val created: Instant, val creator: String) {
         @Volatile var result: VerifierResult? = null
+        /** Creation order, finer than [created] (whole seconds), for dropping the oldest kept results. */
+        val order: Long = ORDER.incrementAndGet()
         @Volatile var fetched = false
         val expiresAt: Instant get() = created + LIFETIME
         val deadline: Instant get() = expiresAt + RESULT_KEPT
@@ -187,13 +189,22 @@ class TwdiwVerifier(
         val now = Clock.System.now()
         synchronized(sessions) {
             sessions.values.removeIf { now > it.deadline }
-            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
+            // An answered or expired session is kept for its page to read but no longer holds a place; kept results
+            // have their own bound.
+            evictFinished(sessions, address, limits, { it.result != null || now > it.expiresAt }, { it.creator }, { it.order })
+            val open = sessions.values.filter { it.result == null && now <= it.expiresAt }
+            if (open.size >= limits.maxSessions || open.count { it.creator == address } >= limits.perAddress) {
                 return Created.Refused("Too many open sessions")
             }
             val s = Session(token(16), token(32), token(24), ask, Instant.fromEpochSeconds(now.epochSeconds), address)
             sessions[s.id] = s
             return Created.Ok(s)
         }
+    }
+
+    /** Ends [s] for its page: the wallet can no longer fetch or answer it, and it stops counting against the limits. */
+    fun cancel(s: Session) {
+        sessions.remove(s.id, s)
     }
 
     fun session(id: String, token: String?): Session? = sessions[id]?.takeIf {
@@ -390,6 +401,26 @@ class TwdiwVerifier(
     companion object {
         val LIFETIME = 5.minutes
         val RESULT_KEPT = 5.minutes
+
+        /** How many finished sessions, per open place, are kept for their pages to read. */
+        const val KEPT_PER_PLACE = 4
+
+        /** The creation counter behind the sessions' order (both verifiers). */
+        val ORDER = java.util.concurrent.atomic.AtomicLong()
+
+        /**
+         * Drops the oldest finished sessions beyond [KEPT_PER_PLACE] times the limits, for [address] and in all, so
+         * that answering sessions quickly cannot fill memory with kept results. Call it under the sessions' lock.
+         */
+        fun <S> evictFinished(
+            sessions: MutableMap<String, S>, address: String, limits: VerifierLimits,
+            finished: (S) -> Boolean, creator: (S) -> String, order: (S) -> Long,
+        ) {
+            fun drop(candidates: List<Map.Entry<String, S>>, keep: Int) =
+                candidates.sortedBy { order(it.value) }.dropLast(keep).forEach { sessions.remove(it.key, it.value) }
+            drop(sessions.entries.filter { finished(it.value) && creator(it.value) == address }, limits.perAddress * KEPT_PER_PLACE)
+            drop(sessions.entries.filter { finished(it.value) }, limits.maxSessions * KEPT_PER_PLACE)
+        }
         val SKEW = 2.minutes
         val STATUS_TIMEOUT = 10.seconds
         const val MOICA_DEFINITION = "bonds-moica"

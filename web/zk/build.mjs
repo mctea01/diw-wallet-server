@@ -12,9 +12,11 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const out = resolve(process.argv[2] || join(here, 'dist'));
 const require = createRequire(import.meta.url);
+// The exact release is the one package-lock.json pins (with its integrity hash); only the major version is fixed here,
+// because it decides the proof format.
 const RELEASES = {
-  bb6: { npm: '@aztec-foundation/bb.js', version: '6.0.0', revision: '0219f11d8133970df3974fe5ae65e006bf8c193a' },
-  bb5: { npm: '@aztec/bb.js', version: '5.0.0', revision: '7aa2bd616d632801fe65d97ee8a4434f26886b40' },
+  bb6: { npm: '@aztec-foundation/bb.js', major: '6' },
+  bb5: { npm: '@aztec/bb.js', major: '5' },
 };
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -32,7 +34,9 @@ rmSync(out, { recursive: true, force: true });
 const manifest = { files: {} };
 for (const [name, release] of Object.entries(RELEASES)) {
   const pkg = JSON.parse(readFileSync(join(here, 'node_modules', name, 'package.json'), 'utf8'));
-  if (pkg.name !== release.npm || pkg.version !== release.version) throw new Error(`${name}: expected ${release.npm}@${release.version}`);
+  if (pkg.name !== release.npm || pkg.version.split('.')[0] !== release.major) {
+    throw new Error(`${name}: expected ${release.npm}@${release.major}, found ${pkg.name}@${pkg.version}`);
+  }
   const dir = join(out, name);
   mkdirSync(dir, { recursive: true });
   const embedded = readFileSync(join(here, 'node_modules', name, 'dest/browser/barretenberg_wasm/fetch_code/browser/barretenberg.js'), 'utf8');
@@ -58,7 +62,7 @@ for (const [name, release] of Object.entries(RELEASES)) {
   for (const file of ['verifier.js', 'barretenberg.wasm.gz']) {
     manifest.files[`${name}/${file}`] = sha256(readFileSync(join(dir, file)));
   }
-  manifest[name] = { ...release, license: pkg.license };
+  manifest[name] = { npm: pkg.name, version: pkg.version, tag: `v${pkg.version}`, license: pkg.license };
 }
 writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 console.log(JSON.stringify(manifest));

@@ -95,7 +95,7 @@ object ZkWebAssets {
     private fun resource(path: String): ByteArray? =
         ZkWebAssets::class.java.getResourceAsStream("/$ROOT/$path")?.use { it.readBytes() }
 
-    /** What the page shows of the builds: release, npm package and source revision. */
+    /** What the page shows of the builds: release, npm package and source tag. */
     fun releases(): JsonArray = buildJsonArray {
         val m = manifest ?: return@buildJsonArray
         for (name in listOf("bb6", "bb5")) {
@@ -104,7 +104,7 @@ object ZkWebAssets {
                 put("id", name)
                 r["npm"]?.let { put("npm", it) }
                 r["version"]?.let { put("version", it) }
-                r["revision"]?.let { put("revision", it) }
+                r["tag"]?.let { put("tag", it) }
             })
         }
     }

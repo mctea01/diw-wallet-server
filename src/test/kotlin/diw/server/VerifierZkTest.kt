@@ -98,7 +98,7 @@ class VerifierZkTest {
                 assertEquals(HttpStatusCode.OK, wasm.status)
                 assertEquals(files.str("$release/barretenberg.wasm.gz"), hex(wasm.readRawBytes()))
             }
-            assertTrue(presets["zkWebReleases"]!!.jsonArray.any { it.jsonObject.str("version") == "6.0.0" })
+            assertEquals(listOf("6", "5"), presets["zkWebReleases"]!!.jsonArray.map { it.jsonObject.str("version")!!.substringBefore('.') })
         }
         for (path in listOf("/verify/zk/bb6/manifest.json", "/verify/zk/bb7/verifier.js", "/verify/zk/bb6/barretenberg.wasm")) {
             assertEquals(HttpStatusCode.NotFound, client.get(path).status, path)
