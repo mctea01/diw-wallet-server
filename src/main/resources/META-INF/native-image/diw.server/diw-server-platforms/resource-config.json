@@ -9,6 +9,9 @@
       },
       {
         "pattern": "zk-web/(manifest\\.json|bb[56]/(verifier\\.js|barretenberg\\.wasm\\.gz))"
+      },
+      {
+        "pattern": "i18n/(core/)?[A-Za-z-]+\\.json"
       }
     ]
   }

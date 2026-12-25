@@ -152,6 +152,37 @@ val zkWeb by tasks.registering {
 }
 sourceSets.main { resources.srcDir(files(zkWebOutput).builtBy(zkWeb)) }
 
+// The wording of core's checks on the /verify page (DESIGN 3.6): core carries only its Chinese text and the app installs
+// the other languages from its string resources, so the build takes the same core_* strings from them. One JSON per
+// language tag under i18n/core/; the page's own text is in src/main/resources/i18n/.
+val coreMessagesOutput = layout.buildDirectory.dir("generated/core-messages")
+val coreMessages by tasks.registering {
+    description = "Extracts the wallet core's translated messages from the wallet app's string resources."
+    val source = layout.projectDirectory.dir("wallet/app/src/commonMain/composeResources")
+    val files = fileTree(source) { include("values*/strings.xml") }
+    inputs.files(files).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(coreMessagesOutput)
+    doLast {
+        val dir = File(coreMessagesOutput.get().asFile.apply { deleteRecursively() }, "i18n/core").apply { mkdirs() }
+        val escape = Regex("""\\(u[0-9a-fA-F]{4}|.)""")
+        files.forEach { file ->
+            val nodes = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("string")
+            val strings = (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }.associate { e ->
+                e.getAttribute("name") to escape.replace(e.textContent) { m ->
+                    when (val c = m.groupValues[1]) {
+                        "n" -> "\n"
+                        "t" -> "\t"
+                        else -> if (c.length == 5) c.drop(1).toInt(16).toChar().toString() else c
+                    }
+                }
+            }
+            val tag = strings["language_tag"] ?: throw GradleException("$file has no language_tag")
+            File(dir, "$tag.json").writeText(groovy.json.JsonOutput.toJson(strings.filterKeys { it.startsWith("core_") }.toSortedMap()))
+        }
+    }
+}
+sourceSets.main { resources.srcDir(files(coreMessagesOutput).builtBy(coreMessages)) }
+
 distributions {
     main {
         contents {

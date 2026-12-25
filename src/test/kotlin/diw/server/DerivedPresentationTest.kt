@@ -46,6 +46,8 @@ import kotlinx.io.bytestring.ByteString
 import kotlinx.io.bytestring.encodeToByteString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -334,6 +336,10 @@ class DerivedPresentationTest {
         val w = wallet(createClient { followRedirects = false }, server)
         issue(w, IdentityBundle.VCT, DerivedDocument("00".repeat(32), "application/json", 100), emptyList(), listOf(
             DerivedClaim(IdentityBundle.NAME_NATIVE, "王小明"), DerivedClaim(IdentityBundle.BIRTH_DATE, "1990-01-15"),
+            DerivedClaim(IdentityBundle.NATIONAL_ID_NUMBER, "A123456789, 1234567", json = buildJsonArray {
+                addJsonObject { put("number", "A123456789"); put("country", "TW"); put("scheme", IdentityBundle.SCHEME_TW_ID) }
+                addJsonObject { put("number", "1234567"); put("country", "DE"); put("name", "Personalausweis"); put("validUntil", "2031-05-01") }
+            }),
             DerivedClaim(IdentityBundle.HOUSEHOLD_ADDRESS, "臺北市大安區仁愛路四段1號"),
         ))
         val cred = presentPreset(w, "identity-bundle")
@@ -341,6 +347,10 @@ class DerivedPresentationTest {
         assertTrue("王小明" in claims[IdentityBundle.NAME_NATIVE].orEmpty(), cred.toString())
         assertEquals("1990-01-15", claims[IdentityBundle.BIRTH_DATE])
         assertEquals(null, claims[IdentityBundle.HOUSEHOLD_ADDRESS], "the address is not asked")
+        val numbers = claims[IdentityBundle.NATIONAL_ID_NUMBER].orEmpty().split(" / ")
+        assertEquals(2, numbers.size, numbers.toString())
+        assertTrue(numbers[0].startsWith("A123456789（TW"), numbers[0])
+        assertTrue(numbers[1].startsWith("1234567（DE") && "Personalausweis" in numbers[1] && "2031-05-01" in numbers[1], numbers[1])
         assertTrue(preset("identity-bundle")["holderDerived"]!!.jsonPrimitive.content.toBoolean())
     }
 

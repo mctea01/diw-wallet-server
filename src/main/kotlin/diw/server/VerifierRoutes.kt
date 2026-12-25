@@ -4,9 +4,12 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import diw.wallet.core.util.str
+import diw.wallet.core.verifier.VerifierCatalog
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.parseQueryString
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.origin
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
@@ -36,6 +39,12 @@ internal fun qrSvg(text: String): String {
 internal fun TwdiwVerifier.links(s: TwdiwVerifier.Session): List<WalletLink> =
     WalletLinks.twdiw(did, requestUri(s), s.ask.kind == VerifierAsk.Kind.MOICA)
 
+/** The language of an answer that depends on the browser's languages and the page's cookie, with the headers that say so. */
+private fun ApplicationCall.pageLanguage(): String = language().also {
+    response.header("Content-Language", it)
+    response.header("Vary", "Accept-Language, Cookie")
+}
+
 fun Route.verifierRoutes(
     verifier: TwdiwVerifier,
     standard: StandardVerifier?,
@@ -43,6 +52,7 @@ fun Route.verifierRoutes(
     zk: VerifierZk? = null,
     zkPassport: ZkPassportWeb? = null,
 ) {
+    VerifierText.install()
     val tokenHash = accessToken?.let { MessageDigest.getInstance("SHA-256").digest(it.encodeToByteArray()) }
     fun headersOk(header: String?): Boolean {
         if (tokenHash == null) return true
@@ -57,20 +67,30 @@ fun Route.verifierRoutes(
         call.response.header("Referrer-Policy", "no-referrer")
         // The page asks for the Digital Credentials API; browsers only offer it to a page allowed to use it.
         call.response.header("Permissions-Policy", "digital-credentials-get=(self)")
-        call.respondText(VerifierPage.html(tokenHash != null, standard), html)
+        val language = call.pageLanguage()
+        call.respondText(VerifierPage.html(language, tokenHash != null, standard), html)
     }
     get("/verify/app.js") { call.respondText(VerifierPage.SCRIPT, ContentType.Text.JavaScript.withParameter("charset", "utf-8")) }
+    // The page's messages in another language, for switching without losing the form, an open request or a result.
+    get("/verify/i18n/{file}") {
+        val language = call.parameters["file"].orEmpty().removeSuffix(".json").takeIf { it in VerifierText.languages }
+            ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        call.response.header("Cache-Control", "no-cache")
+        call.respondJson(VerifierText.scriptMessages(language))
+    }
     get("/verify/privacy") {
         call.response.header("Content-Security-Policy", csp)
-        call.respondText(VerifierPage.PRIVACY, html)
+        call.respondText(VerifierPage.privacy(call.pageLanguage()), html)
     }
     val zkWeb = zk != null && ZkWebAssets.available
     get("/api/vp/presets") {
+        val language = call.pageLanguage()
+        // The credentials and claims the wallet core knows, for the page's claim choices.
+        val catalog = VerifierText.withLanguage(language) { VerifierCatalog.json(language) }
         call.respondJson(buildJsonObject {
-            put("presets", if (zkPassport?.available?.invoke() != true) VerifierPresets.json() else JsonArray(VerifierPresets.json() + VerifierPresets.zkPassport()))
+            put("presets", VerifierPresets.json(language).let { if (zkPassport?.available?.invoke() == true) JsonArray(it + VerifierPresets.zkPassport(language)) else it })
             put("standard", standard != null)
-            // The credentials and claims the wallet core knows, for the page's claim choices.
-            put("catalog", diw.wallet.core.verifier.VerifierCatalog.json())
+            put("catalog", catalog)
             put("zkWeb", zkWeb)
             if (zkWeb) put("zkWebReleases", ZkWebAssets.releases())
         })
@@ -100,7 +120,7 @@ fun Route.verifierRoutes(
         }
         val body = call.receiveLimited(16 shl 10)?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
-        val ask = VerifierAsk.parse(body).getOrElse {
+        val ask = VerifierAsk.parse(body, call.language(body.str("lang"))).getOrElse {
             return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
         }
         when (val created = verifier.create(ask, call.request.origin.remoteAddress)) {
@@ -113,7 +133,7 @@ fun Route.verifierRoutes(
                     put("clientId", verifier.did)
                     put("deepLink", verifier.deepLink(s, "modadigitalwallet"))
                     put("openid4vpLink", verifier.deepLink(s, "openid4vp"))
-                    put("links", WalletLinks.json(verifier.links(s)))
+                    put("links", WalletLinks.json(verifier.links(s), s.language))
                     put("expiresAt", s.expiresAt.toEpochMilliseconds())
                 })
             }
@@ -136,6 +156,7 @@ fun Route.verifierRoutes(
     get("/api/oidvp/sessions/{id}") {
         val s = verifier.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
             ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        call.askedLanguage()?.let { s.language = it }
         val result = s.result
         call.respondJson(buildJsonObject {
             put("state", when {
@@ -143,7 +164,7 @@ fun Route.verifierRoutes(
                 Clock.System.now() > s.expiresAt -> "expired"
                 else -> "waiting"
             })
-            result?.let { put("result", it.json()) }
+            result?.let { put("result", it.json(s.language)) }
         })
     }
     post("/api/oidvp/sessions/{id}/cancel") {
@@ -172,7 +193,7 @@ private fun Route.zkPassportRoutes(web: ZkPassportWeb, zk: VerifierZk?, headersO
         }
         val body = call.receiveLimited(16 shl 10)?.let { StandardVerifier.parseJson(it) }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
-        val ask = ZkPassportAsk.parse(body).getOrElse {
+        val ask = ZkPassportAsk.parse(body, call.language(body.str("lang"))).getOrElse {
             return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
         }
         if (!web.available()) {
@@ -191,6 +212,7 @@ private fun Route.zkPassportRoutes(web: ZkPassportWeb, zk: VerifierZk?, headersO
         val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
             ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
         call.response.header("Cache-Control", "no-store")
+        call.askedLanguage()?.let { s.language = it }
         call.respondJson(web.json(s))
     }
     get("/api/zkpassport/sessions/{id}/qr.svg") {
@@ -236,7 +258,7 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
         }
         val body = call.receiveLimited(StandardVerifier.DCQL_MAX_BYTES)?.let { StandardVerifier.parseJson(it) }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body up to 16 KB required")
-        val ask = StandardAsk.parse(body).getOrElse {
+        val ask = StandardAsk.parse(body, call.language(body.str("lang"))).getOrElse {
             return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
         }
         val dcApi = body["mode"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } == "dcapi"
@@ -256,7 +278,7 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
                         put("origin", standard.origin)
                         put("dcApi", standard.dcApiOptions(s))
                     } else {
-                        put("links", WalletLinks.json(s.links))
+                        put("links", WalletLinks.json(s.links, s.language))
                     }
                 })
             }
@@ -281,6 +303,7 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
             ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
         val body = call.receiveLimited(4 shl 20)?.let { StandardVerifier.parseJson(it) }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
+        call.askedLanguage()?.let { s.language = it }
         standard.respondDcApi(s, body).fold(
             onSuccess = { call.respondJson(buildJsonObject { put("state", "done"); put("result", it) }) },
             onFailure = { e ->
@@ -293,6 +316,7 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
         val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
             ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
         call.response.header("Cache-Control", "no-store")
+        call.askedLanguage()?.let { s.language = it }
         call.respondJson(standard.state(s))
     }
     // The page ends its session when it is cancelled, replaced by a new attempt or closed (navigator.sendBeacon).
