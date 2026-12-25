@@ -49,10 +49,18 @@ jobs:
           submodules: ${{ matrix.language == 'java-kotlin' }}
 
       - name: Set up JDK 21
+        id: jdk
+        continue-on-error: true
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
+          java-version: "21"
+      - name: Set up JDK 21 (Zulu, when the Temurin download fails)
+        if: steps.jdk.outcome == 'failure'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: zulu
           java-version: "21"
 
       - name: Set up Gradle
