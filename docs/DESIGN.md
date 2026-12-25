@@ -113,7 +113,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、中文標示、分組、預設勾選、每張憑證都有的欄位） |
+| GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、依語言的標示、分組、預設勾選、每張憑證都有的欄位） |
 | POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
 | GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
 | POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
@@ -126,16 +126,28 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
 - 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。文件衍生憑證的範本要求文件標題、簽章者與簽章時間（`claim_sets` 依序退到只要標題或檔名）。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本要求姓名、出生日期與身分證號，`claim_sets` 依序退到較少的欄位，證據逐欄列出來源與信任等級，結果一律是「持有人衍生」，頁面會自動勾選該層級。兩者都可在頁面加上其他欄位（加到每一組）；沒列欄位的 SD-JWT 查詢不會揭露任何可選擇揭露的欄位。vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
 - 查驗端身分：與錢包已信任的根憑證相同。依序取 `verifier_x509_pem`、zkTLS 的簽章金鑰（`signing.pem`，啟用 `zktls` 時），否則 `verifier_key_dir/x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名，格式同 `keygen` 產生的簽章金鑰）；沒有 zkTLS 時 `/info` 的 `signing` 與信任聯盟的 `signing_root_sha256` 改列這把憑證的根，所以加入信任的錢包看到的標準查驗請求是 T2。用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證，`x5c` 帶到根憑證之前的整條鏈；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
-- 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（中文標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。
+- 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（依語言的標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。
 - 會話結束：只有還在等持卡人的查驗占用 `verifier_per_address` 與上限；已回覆、已過期或取消的不算（結果仍保留 5 分鐘供頁面讀取；保留的結果另有上限，每個位址與全部各為名額的 4 倍，超過時先丟最舊的）。皮夾的錯誤回應（OpenID4VP 1.0 第 8.5 節，如 `access_denied`）在 state 相符時就是這次查驗的結果，頁面顯示原因並結束；本錢包在無法出示或持卡人離開同意畫面時會送出它。`direct_post.jwt` 的錯誤回應是一般表單欄位，不加密。
 - `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
+
+語言（英文、繁體中文、簡體中文、日文、韓文，與錢包相同）：
+
+- 依序看 `?lang=`、Cookie `diw_verify_lang`、`Accept-Language`（中文先看文字再看地區；都不支援時用英文；沒有標頭的用戶端維持繁體中文）。只有使用者在頁面切換時才寫 Cookie（只含語言代碼，`Path=/verify`，一年）。回應帶 `Content-Language` 與 `Vary: Accept-Language, Cookie`。
+- 文字只有兩個來源。頁面與結果的文字在 `src/main/resources/i18n/<語言>.json`；檢查訊息、欄位標示等 core 的文字由 Gradle 的 `coreMessages` 工作從錢包子模組的 `composeResources/values*/strings.xml` 取出 `core_` 鍵，放進 jar 的 `i18n/core/`，錢包與服務端不會各有一份翻譯。`VerifierText.withLanguage` 讓 core 在那次查驗使用指定語言（`CoreText.resolver` 讀協程的語言），服務端其他功能不受影響。
+- 頁面標記只寫鍵（`data-t`、`data-t-placeholder` 等），由服務端填入；`app.js` 沒有文字。API 的文字欄位旁另有 `<欄位>Msg`（鍵與參數，例如 `summaryMsg`），所以切換語言時表單、等待中的查驗與結果都留在原處，只換文字。
+- 查驗記得頁面目前的語言（建立時的 `lang`，輪詢時的 `lang=` 更新），core 的檢查說明以持卡人出示當時的語言產生；之後切換時頁面註明說明是哪一種語言。標準檢查的技術細節、API 的 `error_description` 與紀錄維持英文；回給數位憑證皮夾的錯誤維持繁體中文。
+- 新增語言：錢包先有該語言的字串檔，再加 `i18n/<語言>.json`（鍵與佔位符要與其他語言一致）並列入 `VerifierText.languages`；`VerifierTextTest` 檢查缺漏。簡體中文先以 OpenCC 由繁體轉換再校閱，用詞依錢包 `docs/design/i18n.md` 的詞彙表。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/verify/i18n/{語言}.json` | 頁面切換語言時取得的文字 |
 
 零知識證明（`verifier_zk=true`，可選，需要含 UltraHonk 的原生程式庫）：
 
 - zkPDF：文件衍生憑證的 zkPDF 證據由錢包 core 的 `ZkPdfVerifier` 檢查（版型來自與 zkTLS 相同的簽章版型包，只收正式版型；公開輸入對照重建的敘述，再逐段以原生 Barretenberg 驗證）。啟動時把兩種組成的驗證金鑰（每把數 KB，釘選雜湊）裝到 `data_dir/zk-assets`；不需要 134 MB 的 CRS，原生驗證只裝儀式的兩個常數。同一台也開 `zkpassport` 證明器時改用完整 CRS（Barretenberg 一個程序只收第一份 CRS）。
 - zkPassport：頁面多一個「zkPassport 零知識護照證明」選項，查驗方勾選要揭露的欄位與條件（年滿幾歲、國籍、簽發國、人臉比對、測試證件）。服務端以錢包 core 的 `JvmZkPassportVerifier` 經 zkPassport 的轉送伺服器發出請求（開 `relay` 時另在本服務端的中繼開一個房間，本錢包可從那裡回應），以原生檢查器對照電路登錄驗證，簽發國的 CSCA 對照內建與 `verifier_anchors_file` 的護照根憑證。0.22.0 以前的電路用內附的 Barretenberg 5（`diw_bb5`）。出示入口：zkPassport 官方 App（`https://zkpassport.id/r?...`）、Android 指定本錢包（`intent:///r?...;scheme=zkpassport;package=diw.wallet.app`）與 `zkpassport:///r?...`。請求 10 分鐘內有效，結果再保留 5 分鐘；測試證件不判定通過。
 - 瀏覽器重新驗證：結果中有伺服器驗過的證明時，頁面提供「在瀏覽器以 WASM 重新驗證（可選）」。頁面向服務端取得證明、公開輸入與驗證金鑰（不含揭露的欄位），在 Web Worker 以 Barretenberg 官方的 bb.js WebAssembly 重做 UltraHonk 驗證（零知識、Poseidon2 transcript，與原生橋接相同的設定），逐一顯示結果與金鑰的 SHA-256。瀏覽器只重做密碼學檢查；公開輸入是否對應這張證件與請求仍由服務端判斷，頁面並列兩邊結果。zkPDF 只在服務端實際檢查過敘述時才提供（原生不可用時不提供）。
-- 瀏覽器驗證程式在 `web/zk` 建置：`npm ci` 依 `package-lock.json`（完整性雜湊）安裝 `@aztec-foundation/bb.js` 6.0.0（aztec-packages v6.0.0，0219f11d，npm 來源證明指向該標籤）與 `@aztec/bb.js` 5.0.0（v5.0.0，7aa2bd61），esbuild 各打包成一個 worker，並取出單執行緒的 `barretenberg.wasm.gz`（bb.js 內嵌為 data: URL，頁面的 CSP 不允許取用）。`build.mjs` 寫出 `manifest.json` 與每個檔案的 SHA-256，`node --test` 以 bb.js 產生的證明確認有效證明通過、改過公開輸入或證明的不通過，才放進 jar 的 `zk-web/`。Gradle 的 `zkWeb` 工作在 CI（或 `-Pdiw.zkWeb=require`）沒有 Node.js 時失敗，其他時候只警告並不提供瀏覽器驗證。
+- 瀏覽器驗證程式在 `web/zk` 建置：`npm ci` 依 `package-lock.json`（完整性雜湊）安裝 `@aztec-foundation/bb.js` 6 與 `@aztec/bb.js` 5（版本只記在鎖定檔，對應 aztec-packages 的同名標籤；`build.mjs` 只檢查主版本，因為主版本決定證明格式，相依更新由附帶的證明測試把關），esbuild 各打包成一個 worker，並取出單執行緒的 `barretenberg.wasm.gz`（bb.js 內嵌為 data: URL，頁面的 CSP 不允許取用）。`build.mjs` 寫出 `manifest.json` 與每個檔案的 SHA-256，`node --test` 以 bb.js 產生的證明確認有效證明通過、改過公開輸入或證明的不通過，才放進 jar 的 `zk-web/`。Gradle 的 `zkWeb` 工作在 CI（或 `-Pdiw.zkWeb=require`）沒有 Node.js 時失敗，其他時候只警告並不提供瀏覽器驗證。
 - CSP：`/verify` 維持 `script-src 'self'`；worker 的回應另帶 `script-src 'self' 'wasm-unsafe-eval'`，只有 worker 能編譯 WebAssembly。不需要跨來源隔離，用單執行緒版。
 
 | 方法 | 路徑 | 說明 |

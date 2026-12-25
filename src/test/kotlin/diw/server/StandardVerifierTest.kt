@@ -27,6 +27,7 @@ import kotlinx.io.bytestring.encodeToByteString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -161,6 +162,37 @@ class StandardVerifierTest {
         val ids = presets["presets"]!!.jsonArray.map { it.jsonObject.str("id") }
         listOf("eudi-pid-sdjwt", "eudi-pid-mdoc", "mdl-identity", "photo-id", "travel-derived", "document-derived", "identity-bundle", "bonds-household", "bonds-income", "bonds-insurance", "w3c-jwt", "w3c-ldp", "twdiw", "moica")
             .forEach { assertTrue(it in ids, "$it is offered") }
+    }
+
+    @Test
+    fun theVerdictIsInTheLanguageThePageShowsWhenTheHolderAnswers() = testApplication {
+        val issuer = Crypto.createEcPrivateKey(EcCurve.P256)
+        val issuerDid = DidKeys.didKeyJwkJcs(issuer.publicKey)
+        application { module(server(trusted { issuerDid })) }
+        val h = holder()
+        suspend fun answer(create: String, poll: String?): JsonObject {
+            val s = Json.parseToJsonElement(client.create(JsonObject(w3cAsk() + ("lang" to JsonPrimitive(create)))).bodyAsText()).jsonObject
+            assertEquals(VerifierText.text(create, "link_diw"), s["links"]!!.jsonArray.first().jsonObject.str("label"))
+            val session = "/api/vp/sessions/${s.str("sessionId")}?token=${s.str("token")}"
+            poll?.let { client.json("$session&lang=$it") }
+            val r = client.requestOf(s).payload
+            val vp = buildJsonObject { putJsonArray("employee") { add(presentation(h, credential(issuer, h.did), r)) } }
+            client.post(Url(r.str("response_uri")!!).encodedPath) {
+                contentType(ContentType.Application.FormUrlEncoded)
+                setBody(listOf("vp_token" to vp.toString(), "state" to r.str("state")!!).formUrlEncode())
+            }
+            return client.json(session).obj("result")!!
+        }
+        val english = answer("en", null)
+        assertEquals(VerifierText.text("en", "sum_passed"), english.str("summary"))
+        assertEquals("sum_passed", english.obj("summaryMsg")!!.str("key"), "the page can word it in another language")
+        assertEquals("en", english.str("language"))
+        val rule = english["credentials"]!!.jsonArray.single().jsonObject.obj("rule")!!.str("detail")!!
+        assertFalse(Regex("\\p{IsHan}").containsMatchIn(rule.replace("測試發證者", "")), rule)
+        val switched = answer("en", "ja")
+        assertEquals("ja", switched.str("language"))
+        assertEquals(VerifierText.text("ja", "sum_passed"), switched.str("summary"))
+        assertTrue(rule != switched["credentials"]!!.jsonArray.single().jsonObject.obj("rule")!!.str("detail"), "core's wording follows as well")
     }
 
     @Test

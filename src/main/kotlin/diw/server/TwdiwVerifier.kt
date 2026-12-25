@@ -48,7 +48,7 @@ import kotlin.time.Instant
 data class VerifierLimits(val maxSessions: Int = 64, val perAddress: Int = 8)
 
 /** What a verifier asks for: a TWDIW card of [cardType], or Bonds' self-issued citizen certificate card. */
-data class VerifierAsk(val kind: Kind, val cardType: String?, val cardName: String?, val fields: List<String>, val purpose: String) {
+data class VerifierAsk(val kind: Kind, val cardType: String?, val cardName: String?, val fields: List<String>, val purpose: String, val language: String = VerifierText.DEFAULT) {
     enum class Kind { TWDIW, MOICA }
 
     companion object {
@@ -56,7 +56,7 @@ data class VerifierAsk(val kind: Kind, val cardType: String?, val cardName: Stri
         const val MAX_FIELDS = 20
 
         /** The ask in a session request, or a message saying what is wrong. */
-        fun parse(body: JsonObject): Result<VerifierAsk> = runCatching {
+        fun parse(body: JsonObject, language: String = VerifierText.DEFAULT): Result<VerifierAsk> = runCatching {
             val kind = when (body.str("kind")) {
                 "twdiw", null -> Kind.TWDIW
                 "moica" -> Kind.MOICA
@@ -73,7 +73,7 @@ data class VerifierAsk(val kind: Kind, val cardType: String?, val cardName: Stri
             }
             val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
             VerifierAsk(kind, if (kind == Kind.TWDIW) type else MOICA_TYPE, clean(body.str("cardName"), 60), fields,
-                clean(body.str("purpose"), 100) ?: "身分查驗")
+                clean(body.str("purpose"), 100) ?: VerifierText.text(language, "purpose_default"), language)
         }
 
         const val MOICA_TYPE = "NationalIDCredential"
@@ -83,23 +83,24 @@ data class VerifierAsk(val kind: Kind, val cardType: String?, val cardName: Stri
 /** The outcome shown to the verifier. Disclosed values live only in memory and are never logged. */
 data class VerifierResult(
     val accepted: Boolean,
-    val summary: String,
-    val notes: List<String>,
+    val summary: Msg,
+    val notes: List<Msg>,
     val fields: List<Pair<String, String>>,
     val issuer: String?,
     val issuerName: String?,
     val issuerTier: String?,
-    val status: String?,
+    val status: Msg?,
 ) {
-    fun json(): JsonObject = buildJsonObject {
+    fun json(language: String): JsonObject = buildJsonObject {
         put("accepted", accepted)
-        put("summary", summary)
-        putJsonArray("notes") { notes.forEach { add(it) } }
+        put("summary", summary, language)
+        putJsonArray("notes") { notes.forEach { add(it.text(language)) } }
+        putJsonArray("notesMsg") { notes.forEach { add(it.json()) } }
         putJsonArray("fields") { fields.forEach { (k, v) -> addJsonObject { put("name", k); put("value", v) } } }
         issuer?.let { put("issuer", it) }
         issuerName?.let { put("issuerName", it) }
         issuerTier?.let { put("issuerTier", it) }
-        status?.let { put("status", it) }
+        status?.let { put("status", it, language) }
     }
 }
 
@@ -164,6 +165,8 @@ class TwdiwVerifier(
 
     class Session(val id: String, val token: String, val nonce: String, val ask: VerifierAsk, val created: Instant, val creator: String) {
         @Volatile var result: VerifierResult? = null
+        /** The language the page shows now (its polls say). */
+        @Volatile var language: String = ask.language
         /** Creation order, finer than [created] (whole seconds), for dropping the oldest kept results. */
         val order: Long = ORDER.incrementAndGet()
         @Volatile var fetched = false
@@ -282,11 +285,11 @@ class TwdiwVerifier(
     /** The wallet's direct_post. Returns the error to answer with, or null when the presentation was taken. */
     suspend fun respond(form: Map<String, String>): String? {
         val s = form["state"]?.let { sessions[it] }?.takeIf { Clock.System.now() <= it.expiresAt } ?: return "Unknown or expired request"
-        var failure: String? = null
+        var failure: Msg? = null
         val result = try {
-            verify(s, form)
+            VerifierText.withLanguage(s.language) { verify(s, form) }
         } catch (e: Exception) {
-            failure = (e as? VerifierException)?.message ?: "出示內容無法驗證"
+            failure = (e as? VerifierException)?.msg ?: Msg("tw_unverifiable")
             VerifierResult(false, failure, emptyList(), emptyList(), null, null, null, null)
         }
         synchronized(s) {
@@ -294,61 +297,62 @@ class TwdiwVerifier(
             s.result = result
         }
         // A valid presentation is taken even when the verdict is negative (an unlisted issuer); only a broken one is refused.
-        return failure
+        // The government wallet shows the reason to its holder, in Chinese.
+        return failure?.text(VerifierText.DEFAULT)
     }
 
-    private class VerifierException(message: String) : Exception(message)
+    private class VerifierException(val msg: Msg) : Exception(msg.key)
 
-    private fun fail(message: String): Nothing = throw VerifierException(message)
+    private fun fail(key: String): Nothing = throw VerifierException(Msg(key))
 
     private suspend fun verify(s: Session, form: Map<String, String>): VerifierResult {
-        val vp = runCatching { Jws.parse(form["vp_token"].orEmpty().trim()) }.getOrNull() ?: fail("缺少出示資料（vp_token）")
-        if (vp.header.str("alg") != "ES256") fail("出示資料的演算法不支援")
-        val holderKey = vp.header.obj("jwk")?.let { runCatching { EcPublicKey.fromJwk(it) }.getOrNull() } ?: fail("出示資料沒有持有者金鑰")
-        runCatching { vp.verify(VerificationKey.Ec(holderKey)) }.getOrElse { fail("出示資料的簽章無效") }
+        val vp = runCatching { Jws.parse(form["vp_token"].orEmpty().trim()) }.getOrNull() ?: fail("tw_no_vp")
+        if (vp.header.str("alg") != "ES256") fail("tw_vp_alg")
+        val holderKey = vp.header.obj("jwk")?.let { runCatching { EcPublicKey.fromJwk(it) }.getOrNull() } ?: fail("tw_vp_no_key")
+        runCatching { vp.verify(VerificationKey.Ec(holderKey)) }.getOrElse { fail("tw_vp_signature") }
         val holder = DidKeys.didKeyJwkJcs(holderKey)
         val p = vp.payload
-        if (p.str("iss") != holder || (p.str("sub") != null && p.str("sub") != holder)) fail("出示者與持有者金鑰不符")
-        if (p.str("aud") != identity.did) fail("出示對象不是本查驗端")
-        if (p.str("nonce") != s.nonce) fail("出示資料不是回應這次請求")
+        if (p.str("iss") != holder || (p.str("sub") != null && p.str("sub") != holder)) fail("tw_vp_other_key")
+        if (p.str("aud") != identity.did) fail("tw_vp_audience")
+        if (p.str("nonce") != s.nonce) fail("tw_vp_nonce")
         val now = Clock.System.now()
-        (p["nbf"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) > now + SKEW) fail("出示資料的時間在未來") }
-        (p["exp"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) < now) fail("出示資料已過期") }
+        (p["nbf"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) > now + SKEW) fail("tw_vp_future") }
+        (p["exp"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) < now) fail("tw_vp_expired") }
         val submission = runCatching { Json.parseToJsonElement(form["presentation_submission"].orEmpty()) as? JsonObject }.getOrNull()
-            ?: fail("缺少 presentation_submission")
-        if (submission.str("definition_id") != s.definitionId) fail("出示資料回應的是另一個請求")
+            ?: fail("tw_no_submission")
+        if (submission.str("definition_id") != s.definitionId) fail("tw_other_request")
         val map = submission.arr("descriptor_map")?.mapNotNull { it as? JsonObject }?.firstOrNull { it.str("id") == s.descriptorId }
-            ?: fail("出示資料沒有回應要求的卡片")
-        val path = map.obj("path_nested")?.str("path") ?: fail("出示資料沒有指出卡片位置")
-        val index = Regex("^\\$\\.vp\\.verifiableCredential\\[(\\d+)]$").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: fail("卡片位置格式不正確")
-        val card = (p.obj("vp")?.arr("verifiableCredential")?.getOrNull(index) as? JsonPrimitive)?.content ?: fail("找不到出示的卡片")
+            ?: fail("tw_not_answered")
+        val path = map.obj("path_nested")?.str("path") ?: fail("tw_no_path")
+        val index = Regex("^\\$\\.vp\\.verifiableCredential\\[(\\d+)]$").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: fail("tw_bad_path")
+        val card = (p.obj("vp")?.arr("verifiableCredential")?.getOrNull(index) as? JsonPrimitive)?.content ?: fail("tw_no_card")
         return if (s.ask.kind == VerifierAsk.Kind.MOICA) verifyMoica(s, card, holder, holderKey) else verifyTwdiw(s, card, holder, holderKey, now)
     }
 
     private suspend fun verifyTwdiw(s: Session, card: String, holder: String, holderKey: EcPublicKey, now: Instant): VerifierResult {
-        val parts = runCatching { SdJwtDisclosures.parse(card) }.getOrNull() ?: fail("卡片格式不正確")
-        val jws = runCatching { Jws.parse(parts.issuerJwt) }.getOrNull() ?: fail("卡片格式不正確")
-        val iss = jws.payload.str("iss")?.takeIf { it.startsWith("did:") } ?: fail("卡片沒有發卡者 DID")
+        val parts = runCatching { SdJwtDisclosures.parse(card) }.getOrNull() ?: fail("tw_card_format")
+        val jws = runCatching { Jws.parse(parts.issuerJwt) }.getOrNull() ?: fail("tw_card_format")
+        val iss = jws.payload.str("iss")?.takeIf { it.startsWith("did:") } ?: fail("tw_no_issuer")
         // TWDIW issuers take the key from the iss DID; a kid that is not a DID URL names a key set this host does not use.
         val kid = jws.header.str("kid")?.takeIf { it.startsWith("did:") || it.startsWith("#") }
-        val issuerKey = runCatching { resolver.resolveKey(iss, kid).key }.getOrNull() ?: fail("無法取得發卡者的金鑰")
-        runCatching { jws.verify(issuerKey) }.getOrElse { fail("發卡者簽章無效") }
-        if (!isHolder(jws.payload.str("sub"), holder, holderKey)) fail("卡片不屬於出示者")
+        val issuerKey = runCatching { resolver.resolveKey(iss, kid).key }.getOrNull() ?: fail("tw_issuer_key")
+        runCatching { jws.verify(issuerKey) }.getOrElse { fail("tw_issuer_signature") }
+        if (!isHolder(jws.payload.str("sub"), holder, holderKey)) fail("tw_not_holder")
         jws.payload.obj("cnf")?.obj("jwk")?.let { cnf ->
-            if (runCatching { EcPublicKey.fromJwk(cnf) }.getOrNull() != holderKey) fail("卡片綁定的金鑰不是出示者")
+            if (runCatching { EcPublicKey.fromJwk(cnf) }.getOrNull() != holderKey) fail("tw_other_cnf")
         }
-        (jws.payload["exp"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) < now) fail("卡片已過期") }
-        val resolved = runCatching { SdJwtDisclosures.resolve(jws.payload, parts.disclosures) }.getOrNull() ?: fail("揭露的欄位沒有發卡者承諾")
+        (jws.payload["exp"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { if (Instant.fromEpochSeconds(it) < now) fail("tw_card_expired") }
+        val resolved = runCatching { SdJwtDisclosures.resolve(jws.payload, parts.disclosures) }.getOrNull() ?: fail("tw_disclosures")
         val vc = resolved.obj("vc") ?: resolved
-        if (s.ask.cardType !in vc.strList("type")) fail("出示的不是要求的卡片類型")
+        if (s.ask.cardType !in vc.strList("type")) fail("tw_other_type")
         val subject = vc.obj("credentialSubject") ?: JsonObject(emptyMap())
         // The official wallet may disclose more than asked (substring matching); only the asked fields are shown.
         val fields = s.ask.fields.mapNotNull { f -> subject[f]?.let { f to ((it as? JsonPrimitive)?.content ?: it.toString()) } }
-        val notes = ArrayList<String>()
+        val notes = ArrayList<Msg>()
         val missing = s.ask.fields.filter { f -> fields.none { it.first == f } }
-        if (missing.isNotEmpty()) notes += "沒有揭露：" + missing.joinToString("、")
+        if (missing.isNotEmpty()) notes += Msg("tw_missing", missing)
         val extra = subject.keys.filter { it != "id" && !it.startsWith("_") && it !in s.ask.fields }
-        if (extra.isNotEmpty()) notes += "皮夾多送了 ${extra.size} 個未要求的欄位，已捨棄不顯示"
+        if (extra.isNotEmpty()) notes += Msg("tw_extra", extra.size)
         val trust = didTrust.decideOrDefault(iss, TrustRole.ISSUER, "Issuer $iss is in no trust list")
         val statusText = status?.let { checker ->
             withTimeoutOrNull(STATUS_TIMEOUT) { runCatching { checker.check(vc, iss, bypassCache = true) }.getOrNull() }
@@ -356,16 +360,16 @@ class TwdiwVerifier(
         val revoked = statusText != null && statusText.state.name in setOf("INVALID", "REVOKED", "SUSPENDED")
         val statusLine = when {
             status == null -> null
-            statusText == null -> "狀態清單未回應，未檢查撤銷狀態"
-            !statusText.referenced -> "卡片沒有狀態清單"
-            else -> (statusText.label ?: statusText.state.name) + (if (statusText.trusted) "" else "（狀態清單只經 TLS 確認）")
+            statusText == null -> Msg("tw_status_no_answer")
+            !statusText.referenced -> Msg("tw_status_none")
+            else -> (statusText.label ?: statusText.state.name).let { Msg(if (statusText.trusted) "values" else "tw_status_tls", it) }
         }
-        statusLine?.let { notes += "狀態：$it" }
+        statusLine?.let { notes += Msg("tw_status", it) }
         val trusted = trust.tier <= TrustTier.T2
         val summary = when {
-            revoked -> "卡片已被撤銷或停用"
-            !trusted -> "簽章有效，但發卡者不在數位皮夾的信任清單"
-            else -> "通過：卡片由信任清單內的發卡者簽發，且屬於出示者"
+            revoked -> Msg("tw_sum_revoked")
+            !trusted -> Msg("tw_sum_untrusted")
+            else -> Msg("tw_sum_passed")
         }
         return VerifierResult(trusted && !revoked, summary, notes, fields, iss, trust.anchorName, trust.tier.name, statusLine)
     }
@@ -383,17 +387,17 @@ class TwdiwVerifier(
     }
 
     private suspend fun verifyMoica(s: Session, card: String, holder: String, holderKey: EcPublicKey): VerifierResult {
-        val moica = runCatching { MoicaSignedCredential.parse(card) }.getOrNull() ?: fail("自發卡格式不正確")
-        val result = runCatching { moica.verify(resolver) }.getOrElse { fail("自然人憑證簽章無法驗證") }
-        if (!isHolder(result.credential.obj("credentialSubject")?.str("id"), holder, holderKey)) fail("自發卡不屬於出示者")
+        val moica = runCatching { MoicaSignedCredential.parse(card) }.getOrNull() ?: fail("moica_format")
+        val result = runCatching { moica.verify(resolver) }.getOrElse { fail("moica_signature") }
+        if (!isHolder(result.credential.obj("credentialSubject")?.str("id"), holder, holderKey)) fail("moica_not_holder")
         val fields = s.ask.fields.mapNotNull { f -> result.claims[f]?.let { f to it } }
         val notes = buildList {
-            add("持卡人以自然人憑證（MOICA）自行簽署，內容是持卡人的聲明，不是內政部背書")
-            if (result.nameChecked) add("姓名與自然人憑證相符")
+            add(Msg("moica_self_signed"))
+            if (result.nameChecked) add(Msg("moica_name"))
             val missing = s.ask.fields.filter { f -> fields.none { it.first == f } }
-            if (missing.isNotEmpty()) add("沒有揭露：" + missing.joinToString("、"))
+            if (missing.isNotEmpty()) add(Msg("tw_missing", missing))
         }
-        return VerifierResult(true, "通過：自然人憑證簽署的自發卡，屬於出示者", notes, fields, result.credential.str("issuer"), result.cardholderName, null, null)
+        return VerifierResult(true, Msg("moica_sum_passed"), notes, fields, result.credential.str("issuer"), result.cardholderName, null, null)
     }
 
     private fun token(bytes: Int): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(bytes).also(random::nextBytes))

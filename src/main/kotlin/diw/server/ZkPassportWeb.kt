@@ -45,12 +45,14 @@ data class ZkPassportAsk(
     /** zkPassport's own FaceMatch (its app compares the face with the document photo); [strict] adds its liveness check. */
     val faceMatch: Boolean,
     val strict: Boolean,
+    /** The language the page showed when it asked. */
+    val language: String = VerifierText.DEFAULT,
 ) {
     companion object {
         private val COUNTRY = Regex("^[A-Z]{3}$")
         private const val MAX_COUNTRIES = 40
 
-        fun parse(body: JsonObject): Result<ZkPassportAsk> = runCatching {
+        fun parse(body: JsonObject, language: String = VerifierText.DEFAULT): Result<ZkPassportAsk> = runCatching {
             fun texts(key: String): List<String> = (body[key] as? JsonArray).orEmpty().map {
                 (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: throw IllegalArgumentException("$key lists strings")
             }
@@ -68,8 +70,8 @@ data class ZkPassportAsk(
             require(disclose.isNotEmpty() || minAge != null || nationalityIn.isNotEmpty() || issuingCountryIn.isNotEmpty() || flag("faceMatch")) {
                 "Ask for at least one field or condition"
             }
-            val purpose = (body["purpose"] as? JsonPrimitive)?.contentOrNull?.filter { !it.isISOControl() }?.trim()?.take(100)?.ifEmpty { null } ?: "身分查驗"
-            ZkPassportAsk(disclose, minAge, nationalityIn, issuingCountryIn, purpose, flag("devMode"), flag("faceMatch"), flag("strict"))
+            val purpose = (body["purpose"] as? JsonPrimitive)?.contentOrNull?.filter { !it.isISOControl() }?.trim()?.take(100)?.ifEmpty { null } ?: VerifierText.text(language, "purpose_default")
+            ZkPassportAsk(disclose, minAge, nationalityIn, issuingCountryIn, purpose, flag("devMode"), flag("faceMatch"), flag("strict"), language)
         }
     }
 }
@@ -97,6 +99,8 @@ class ZkPassportWeb(
         @Volatile var session: ZkPassportSession? = null
         @Volatile var failed: String? = null
         @Volatile var finished: Instant? = null
+        /** The language the page shows now (its polls say). */
+        @Volatile var language: String = ask.language
         /** Set by [cancel]; a session opened after it is closed at once. */
         @Volatile var cancelled = false
         val expiresAt: Instant get() = created + LIFETIME
@@ -203,7 +207,7 @@ class ZkPassportWeb(
             state == ZkPassportState.Generating -> put("state", "generating")
             state is ZkPassportState.Receiving -> { put("state", "receiving"); put("received", state.received); put("total", state.total) }
             state == ZkPassportState.Verifying -> put("state", "verifying")
-            state is ZkPassportState.Done -> { put("state", "done"); put("result", result(state.result, s.ask)) }
+            state is ZkPassportState.Done -> { put("state", "done"); put("result", result(state.result, s.ask, s.language)) }
             state == ZkPassportState.Rejected -> put("state", "rejected")
             state is ZkPassportState.Failed -> { put("state", "failed"); put("code", state.code) }
         }
@@ -211,21 +215,21 @@ class ZkPassportWeb(
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.waiting(name: String, url: String, s: Session) {
         put("state", if (clock() > s.expiresAt) "expired" else name)
-        put("links", WalletLinks.json(links(url)))
+        put("links", WalletLinks.json(links(url), s.language))
         put("expiresAt", s.expiresAt.toEpochMilliseconds())
     }
 
     /** The verdict as the page shows it: what the proofs establish, with the checker's error codes. */
-    fun result(r: ZkPassportResult, ask: ZkPassportAsk): JsonObject = buildJsonObject {
+    fun result(r: ZkPassportResult, ask: ZkPassportAsk, language: String): JsonObject = buildJsonObject {
         val accepted = r.verified && r.errors.isEmpty() && !r.devMode && (r.csca?.allAnchored ?: true)
         put("accepted", accepted)
         put("summary", when {
-            !r.verified -> "未通過：零知識證明沒有通過驗證"
-            r.errors.isNotEmpty() -> "未通過：證明與請求不符"
-            r.devMode -> "測試證件（開發模式）：證明有效，但不代表真實身分"
-            r.csca?.allAnchored == false -> "證明有效，但簽發國的根憑證不在本伺服器的信任錨點中"
-            else -> "通過：證明有效且符合請求的條件"
-        })
+            !r.verified -> Msg("zkp_sum_invalid")
+            r.errors.isNotEmpty() -> Msg("zkp_sum_mismatch")
+            r.devMode -> Msg("zkp_sum_test")
+            r.csca?.allAnchored == false -> Msg("zkp_sum_anchor")
+            else -> Msg("zkp_sum_passed")
+        }, language)
         put("verified", r.verified)
         putJsonArray("errors") { r.errors.forEach { add(JsonPrimitive(it)) } }
         r.version?.let { put("version", it) }
@@ -237,26 +241,26 @@ class ZkPassportWeb(
         putJsonArray("disclosed") {
             val d = r.disclosed
             if (d != null) {
-                fun field(label: String, value: String?) = value?.takeIf { it.isNotBlank() }?.let { v -> addJsonObject { put("name", label); put("value", v.take(StandardVerifier.MAX_VALUE)) } }
-                field("證件類型", d.documentCode)
-                field("簽發國", d.issuingCountry)
-                field("國籍", d.nationality)
-                field("姓", d.lastName)
-                field("名", d.givenNames)
-                field("證件號碼", d.documentNumber)
-                field("出生日期（YYMMDD）", d.birthdate)
-                field("效期（YYMMDD）", d.expiryDate)
-                field("性別", d.gender)
+                fun field(label: String, value: String?) = value?.takeIf { it.isNotBlank() }?.let { v -> addJsonObject { put("name", Msg(label), language); put("value", v.take(StandardVerifier.MAX_VALUE)) } }
+                field("zkp_f_type", d.documentCode)
+                field("zkp_f_country", d.issuingCountry)
+                field("zkp_nationality", d.nationality)
+                field("zkp_f_surname", d.lastName)
+                field("zkp_f_given", d.givenNames)
+                field("zkp_number", d.documentNumber)
+                field("zkp_f_birth", d.birthdate)
+                field("zkp_f_expiry", d.expiryDate)
+                field("zkp_gender", d.gender)
             }
         }
         putJsonArray("conditions") {
-            fun cond(label: String, value: String) = addJsonObject { put("name", label); put("value", value) }
-            (r.minAge ?: ask.minAge)?.let { cond("年齡", "已證明年滿 $it 歲，不揭露出生日期") }
-            r.maxAge?.let { cond("年齡上限", "已證明未滿 $it 歲") }
-            if (r.nationalityIn.isNotEmpty()) cond("國籍屬於", r.nationalityIn.joinToString("、"))
-            if (r.nationalityOut.isNotEmpty()) cond("國籍不屬於", r.nationalityOut.joinToString("、"))
-            if (r.issuingCountryIn.isNotEmpty()) cond("簽發國屬於", r.issuingCountryIn.joinToString("、"))
-            if (r.issuingCountryOut.isNotEmpty()) cond("簽發國不屬於", r.issuingCountryOut.joinToString("、"))
+            fun cond(label: String, value: Msg) = addJsonObject { put("name", Msg(label), language); put("value", value, language) }
+            (r.minAge ?: ask.minAge)?.let { cond("zkp_c_age", Msg("zkp_c_age_value", it)) }
+            r.maxAge?.let { cond("zkp_c_max_age", Msg("zkp_c_max_age_value", it)) }
+            if (r.nationalityIn.isNotEmpty()) cond("zkp_c_nat_in", Msg("values", r.nationalityIn))
+            if (r.nationalityOut.isNotEmpty()) cond("zkp_c_nat_out", Msg("values", r.nationalityOut))
+            if (r.issuingCountryIn.isNotEmpty()) cond("zkp_c_iss_in", Msg("values", r.issuingCountryIn))
+            if (r.issuingCountryOut.isNotEmpty()) cond("zkp_c_iss_out", Msg("values", r.issuingCountryOut))
         }
         r.csca?.let { c ->
             putJsonObject("csca") {
@@ -292,10 +296,10 @@ class ZkPassportWeb(
         fun links(url: String): List<WalletLink> {
             val query = url.substringAfter('?', "")
             return listOf(
-                WalletLink("zkpassport", "zkPassport 官方 App", url, "iOS 與 Android 的 zkPassport App；掃描或在這台手機開啟"),
-                WalletLink("diw", "本錢包（DIW 皮夾）", "intent:///r?$query#Intent;scheme=zkpassport;package=$DIW_PACKAGE;end",
-                    "Android 直接開啟本錢包，以錢包中的電子護照回應"),
-                WalletLink("scheme", "其他相容 App（zkpassport://）", "zkpassport:///r?$query", "由系統選擇可回應 zkPassport 請求的 App"),
+                WalletLink("zkpassport", Msg("link_zkpassport"), url, Msg("link_zkpassport_note")),
+                WalletLink("diw", Msg("link_diw"), "intent:///r?$query#Intent;scheme=zkpassport;package=$DIW_PACKAGE;end",
+                    Msg("link_zkpassport_diw_note")),
+                WalletLink("scheme", Msg("link_zkpassport_scheme"), "zkpassport:///r?$query", Msg("link_zkpassport_scheme_note")),
             )
         }
     }
