@@ -198,6 +198,7 @@ CI 另外以 GraalVM native-image 建出原生執行檔：Release 的 `diw-serve
 - zkTLS 查驗主機的原生程式庫（tlsn）同樣以 JNA 載入，端對端測試（持有人透過原生服務端完成網頁證明）通過。
 - 不用 JVM 時，`JAVA_OPTS` 與類別快取設定沒有作用。systemd 使用時把 `bin/diw-server` 換成原生執行檔即可。
 - JVM 版仍是預設，原生版遇到問題時改回同版本的 JVM 映像即可，設定不必改。
+- 簽章演算法：BouncyCastle 以反射建立演算法類別，建置時由 `BouncyCastleFeature` 全部登錄。0.5.29（含）以前的原生版缺少這些類別，網頁查驗的電子護照被動驗證與 RFC 3161 時戳一律顯示簽章無效，請更新。`diw-server crypto-check` 不需設定檔，以自製的 SOD（RSA、RSA-PSS、P-256、P-384、brainpool）與時戳檢查實際執行的版本，任何一項失敗就以結束碼 1 結束。
 
 ## 9. 臨時證明器下載與執行
 

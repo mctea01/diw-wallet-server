@@ -69,6 +69,8 @@ fun Route.verifierRoutes(
         call.respondJson(buildJsonObject {
             put("presets", if (zkPassport?.available?.invoke() != true) VerifierPresets.json() else JsonArray(VerifierPresets.json() + VerifierPresets.zkPassport()))
             put("standard", standard != null)
+            // The credentials and claims the wallet core knows, for the page's claim choices.
+            put("catalog", diw.wallet.core.verifier.VerifierCatalog.json())
             put("zkWeb", zkWeb)
             if (zkWeb) put("zkWebReleases", ZkWebAssets.releases())
         })
@@ -143,6 +145,12 @@ fun Route.verifierRoutes(
             })
             result?.let { put("result", it.json()) }
         })
+    }
+    post("/api/oidvp/sessions/{id}/cancel") {
+        val s = verifier.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        verifier.cancel(s)
+        call.respondJson(buildJsonObject { put("state", "cancelled") })
     }
     get("/api/oidvp/sessions/{id}/qr.svg") {
         val s = verifier.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
@@ -284,15 +292,15 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
     get("/api/vp/sessions/{id}") {
         val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
             ?: return@get call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
-        val result = s.result
-        call.respondJson(buildJsonObject {
-            put("state", when {
-                result != null -> "done"
-                Clock.System.now() > s.expiresAt -> "expired"
-                else -> "waiting"
-            })
-            result?.let { put("result", it) }
-        })
+        call.response.header("Cache-Control", "no-store")
+        call.respondJson(standard.state(s))
+    }
+    // The page ends its session when it is cancelled, replaced by a new attempt or closed (navigator.sendBeacon).
+    post("/api/vp/sessions/{id}/cancel") {
+        val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        standard.cancel(s)
+        call.respondJson(buildJsonObject { put("state", "cancelled") })
     }
     get("/api/vp/sessions/{id}/qr.svg") {
         val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
