@@ -222,6 +222,51 @@ class IntegrityHostTest {
      * has the feature itself answers on its own when no anchor answers.
      */
     @Test
+    fun anotherServerPassesItsWalletsToAPublicOne() = runBlocking<Unit> {
+        fun url() = "http://127.0.0.1:" + java.net.ServerSocket(0).use { it.localPort }
+        val ownerUrl = url()
+        val proxyUrl = url()
+        val owner = Server(ServerConfig.from(settings(mapOf("public_url" to ownerUrl, "play_integrity_public" to "true"))))
+        val proxy = Server(ServerConfig.from(mapOf(
+            "public_url" to proxyUrl, "features" to "relay", "play_integrity_token_sha256" to tokenHash, "play_integrity_upstream" to ownerUrl,
+            "data_dir" to kotlin.io.path.createTempDirectory("diw-proxy").toString(),
+        )))
+        assertFailsWith<IllegalArgumentException> {
+            ServerConfig.from(settings(mapOf("play_integrity_upstream" to ownerUrl)))
+        }
+        val engines = listOf(owner to ownerUrl, proxy to proxyUrl).map { (s, u) ->
+            io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO, port = io.ktor.http.Url(u).port, host = "127.0.0.1") { module(s) }.start(wait = false)
+        }
+        val http = io.ktor.client.HttpClient(io.ktor.client.engine.java.Java)
+        try {
+            suspend fun decode(auth: String?) = http.post("$proxyUrl/integrity/v1/decode") {
+                auth?.let { header("Authorization", it) }
+                contentType(ContentType.Application.Json)
+                setBody(buildJsonObject { put("token", jwe(jws(payload(at = Clock.System.now())))) }.toString())
+            }
+            // The proxy keeps its own access rule, holds no keys, and answers what the owner's server answers.
+            assertEquals(HttpStatusCode.Unauthorized, decode(null).status)
+            val opened = decode("Bearer $token")
+            assertEquals(HttpStatusCode.OK, opened.status, opened.bodyAsText())
+            val config = http.get("$proxyUrl/integrity/v1/config") { header("Authorization", "Bearer $token") }
+            assertEquals("123456789012", Json.parseToJsonElement(config.bodyAsText()).jsonObject["cloud_project"]!!.jsonPrimitive.content)
+            val proxyInfo = Json.parseToJsonElement(http.get("$proxyUrl/info").bodyAsText()).jsonObject
+            val ownerInfo = Json.parseToJsonElement(http.get("$ownerUrl/info").bodyAsText()).jsonObject
+            assertTrue("play-integrity" in proxyInfo["features"].toString())
+            assertEquals(
+                ownerInfo["playIntegrity"]?.jsonObject?.get("keyHash"),
+                proxyInfo["playIntegrity"]?.jsonObject?.get("keyHash"),
+            )
+            // Without the owner's server it says so rather than failing silently.
+            engines.first().stop(100, 500)
+            assertEquals(HttpStatusCode.BadGateway, decode("Bearer $token").status)
+        } finally {
+            http.close()
+            engines.forEach { runCatching { it.stop(100, 500) } }
+        }
+    }
+
+    @Test
     fun membersForwardPlayIntegrityThroughTheAnchor() = runBlocking<Unit> {
         fun url() = "http://127.0.0.1:" + java.net.ServerSocket(0).use { it.localPort }
         val anchorUrl = url()

@@ -204,6 +204,7 @@ class Server(
     val localFeatures: Map<String, LocalFeature> = buildMap {
         oprf?.let { put(ServerConfig.FEATURE_OPRF, OprfFeature(it)) }
         integrity?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, IntegrityFeature(it)) }
+        config.playIntegrityUpstream?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, UpstreamIntegrityFeature(it, config.playIntegrityLimits)) }
     }
 
     /** Request forwarding inside the federation, when this server forwards or shares a feature. */
@@ -218,7 +219,7 @@ class Server(
     }
 
     /** This server's own `/info` block of a forwardable [feature]; null without one. */
-    fun localInfo(feature: String): JsonObject? = when (feature) {
+    suspend fun localInfo(feature: String): JsonObject? = when (feature) {
         ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", zkPassportPairing != null) } }
         else -> localFeatures[feature]?.info()
     }
@@ -465,7 +466,8 @@ fun Application.module(server: Server) {
                 put("publicUrl", server.config.publicUrl)
                 // Forwarded features count as offered once a superior (or this server) publishes their block.
                 val blocks = Forwardable.infoKeys.keys.associateWith { server.featureInfo(it) }
-                val offered = server.config.features + server.config.federation.forward.filter { it !in Forwardable.infoKeys || blocks[it] != null }
+                val offered = server.config.features + server.localFeatures.keys +
+                    server.config.federation.forward.filter { it !in Forwardable.infoKeys || blocks[it] != null }
                 putJsonArray("features") { offered.sorted().forEach { add(JsonPrimitive(it)) } }
                 putJsonArray("native") { server.nativeBackends.forEach { add(JsonPrimitive(it)) } }
                 server.nativeVariant?.let { put("nativeVariant", it) }

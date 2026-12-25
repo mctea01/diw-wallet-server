@@ -116,6 +116,8 @@ data class ServerConfig(
     val playIntegrityTokenHashes: List<ByteArray> = emptyList(),
     /** Whether any wallet may use Play Integrity without a token (only for [playIntegrityPackage], within the limits). */
     val playIntegrityPublic: Boolean = false,
+    /** A server with public Play Integrity this one passes wallets' requests to, instead of keys of its own. */
+    val playIntegrityUpstream: String? = null,
     val playIntegrityLimits: IntegrityLimits = IntegrityLimits(),
     /** SHA-256 of the tokens that may open OpenID4VP mailbox sessions; defaults to the zkTLS tokens. */
     val oid4vpTokenHashes: List<ByteArray> = emptyList(),
@@ -217,6 +219,7 @@ data class ServerConfig(
             "play_integrity_package" to playIntegrityPackage,
             "play_integrity_token_sha256" to hex(playIntegrityTokenHashes),
             "play_integrity_public" to playIntegrityPublic.toString(),
+            "play_integrity_upstream" to playIntegrityUpstream,
             "play_integrity_per_address" to playIntegrityLimits.perAddress.toString(),
             "play_integrity_total" to playIntegrityLimits.total.toString(),
             "oid4vp_token_sha256" to hex(oid4vpTokenHashes),
@@ -406,6 +409,14 @@ data class ServerConfig(
                 }
                 PlayIntegrity(project.trim(), decryption.trim(), verification.trim())
             }
+            val integrityUpstream = str("play_integrity_upstream")?.let { httpsUrl("play_integrity_upstream", it) }
+            if (integrityUpstream != null) {
+                require(FEATURE_PLAY_INTEGRITY !in features) { "play_integrity_upstream replaces the play-integrity feature; set one of them" }
+                require(integrityUpstream != publicUrl) { "play_integrity_upstream must be another server" }
+                require(integrityPublic || integrityTokens.isNotEmpty()) {
+                    "play_integrity_upstream needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it), or play_integrity_public=true"
+                }
+            }
             val oid4vpTokens = hashes("oid4vp_token_sha256").ifEmpty { tokenHashes }
             if (FEATURE_OID4VP in features) {
                 require(oid4vpTokens.isNotEmpty()) { "The oid4vp feature needs oid4vp_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
@@ -524,6 +535,7 @@ data class ServerConfig(
                 playIntegrityPackage = integrityPackage,
                 playIntegrityTokenHashes = integrityTokens,
                 playIntegrityPublic = integrityPublic,
+                playIntegrityUpstream = integrityUpstream,
                 playIntegrityLimits = IntegrityLimits(
                     perAddress = int("play_integrity_per_address", 20, 1..10_000),
                     total = int("play_integrity_total", 2000, 1..1_000_000),

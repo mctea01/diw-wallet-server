@@ -81,7 +81,7 @@ interface LocalFeature {
     suspend fun answer(method: HttpMethod, path: String, body: String?, rateKey: String): FeatureReply
 
     /** The block `/info` publishes for the feature; null when this server cannot tell it. */
-    fun info(): JsonObject?
+    suspend fun info(): JsonObject?
 }
 
 /** One endpoint of a forwardable feature; [maxBody] is the request body limit of a POST. */
@@ -186,8 +186,78 @@ class IntegrityFeature(private val host: IntegrityHost) : LocalFeature {
         else -> FeatureReply.error(HttpStatusCode.NotFound, "not_found", "Not found")
     }
 
-    override fun info(): JsonObject? = host.keyHash?.let { hash ->
+    override suspend fun info(): JsonObject? = host.keyHash?.let { hash ->
         buildJsonObject { put("appId", host.packageName); put("keyHash", hash) }
+    }
+}
+
+/**
+ * Play Integrity passed on to another server's public mode (play_integrity_upstream): this server holds no keys and
+ * joins no federation; wallets are authorized and limited here first, and the other server answers as it would them.
+ * Its `/info` block (app and key hash) is published as this server's, so verifiers check the same key.
+ */
+class UpstreamIntegrityFeature(
+    private val upstream: String,
+    limits: IntegrityLimits,
+    private val clock: Clock = Clock.System,
+) : LocalFeature {
+    private val http = HttpClient(Java) {
+        expectSuccess = false
+        install(HttpTimeout) { requestTimeoutMillis = 15_000; connectTimeoutMillis = 5_000 }
+    }
+    private val allowance = IntegrityAllowance(limits)
+    @Volatile private var block: Pair<Long, JsonObject>? = null
+
+    override suspend fun answer(method: HttpMethod, path: String, body: String?, rateKey: String): FeatureReply {
+        if (path == "/integrity/v1/decode" && !allowance.admit(rateKey)) {
+            return FeatureReply.error(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
+        }
+        return try {
+            val r = http.request(upstream + path) {
+                this.method = method
+                if (body != null) {
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+            }
+            val text = r.bodyAsText()
+            val json = runCatching { DiwJson.parseToJsonElement(text) is JsonObject }.getOrDefault(false)
+            when {
+                // The other server refusing this one (not public) or failing is this server's configuration problem.
+                r.status == HttpStatusCode.Unauthorized || r.status == HttpStatusCode.Forbidden || r.status.value >= 500 || !json -> unavailable
+                else -> FeatureReply(r.status, text)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            unavailable
+        }
+    }
+
+    /** The other server's `playIntegrity` block without its own `public` flag, kept ten minutes; the last one when it does not answer. */
+    override suspend fun info(): JsonObject? {
+        val now = clock.now().epochSeconds
+        block?.takeIf { now - it.first < INFO_SECONDS }?.let { return it.second }
+        val fresh = try {
+            withTimeout(5_000) {
+                val o = DiwJson.parseToJsonElement(http.get("$upstream/info").bodyAsText()) as JsonObject
+                val pi = o["playIntegrity"] as JsonObject
+                buildJsonObject { pi["appId"]?.let { put("appId", it) }; pi["keyHash"]?.let { put("keyHash", it) } }
+            }
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            null
+        } catch (e: Exception) {
+            null
+        }
+        if (fresh != null) block = now to fresh
+        return fresh ?: block?.second
+    }
+
+    private val unavailable get() = FeatureReply.error(HttpStatusCode.BadGateway, "upstream_unavailable", "The Play Integrity server this one uses does not answer")
+
+    private companion object {
+        const val INFO_SECONDS = 600L
     }
 }
 
@@ -213,7 +283,7 @@ class OprfFeature(private val host: OprfHost) : LocalFeature {
         else -> FeatureReply.error(HttpStatusCode.NotFound, "not_found", "Not found")
     }
 
-    override fun info(): JsonObject? = host.publicKey?.let { pk -> buildJsonObject { put("keyId", host.keyId); put("pk", pk) } }
+    override suspend fun info(): JsonObject? = host.publicKey?.let { pk -> buildJsonObject { put("keyId", host.keyId); put("pk", pk) } }
 
     private val unavailable get() = FeatureReply.error(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no OPRF")
 }

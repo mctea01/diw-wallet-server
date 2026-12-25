@@ -126,6 +126,10 @@ object ConfigKeys {
                 "play_integrity_public", "false",
                 "Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private.",
             ),
+            ConfigKey(
+                "play_integrity_upstream", null,
+                "Another server whose Play Integrity is public (play_integrity_public): wallets use Play Integrity here and this server passes their requests on, without keys of its own and without joining a federation. This server's token or play_integrity_public and the limits below still apply; the other server counts all of them under this server's address. Not with the play-integrity feature.",
+            ),
             ConfigKey("play_integrity_per_address", "20", "Tokens decoded for one client address per hour."),
             ConfigKey("play_integrity_total", "2000", "Tokens decoded in all per hour."),
         ),

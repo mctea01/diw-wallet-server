@@ -161,6 +161,8 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_PLAY_INTEGRITY_TOKEN_SHA256=
 # Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private. Default: false.
 # DIW_PLAY_INTEGRITY_PUBLIC=false
+# Another server whose Play Integrity is public (play_integrity_public): wallets use Play Integrity here and this server passes their requests on, without keys of its own and without joining a federation. This server's token or play_integrity_public and the limits below still apply; the other server counts all of them under this server's address. Not with the play-integrity feature.
+# DIW_PLAY_INTEGRITY_UPSTREAM=
 # Tokens decoded for one client address per hour. Default: 20.
 # DIW_PLAY_INTEGRITY_PER_ADDRESS=20
 # Tokens decoded in all per hour. Default: 2000.

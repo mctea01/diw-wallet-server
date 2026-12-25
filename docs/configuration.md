@@ -159,6 +159,19 @@ DIW_PLAY_INTEGRITY_PUBLIC=true
 - `/info` 的 `playIntegrity` 會多一個 `"public": true`。
 - 這與信任聯盟的互信無關（聯盟成員之間的轉送見 5.2）：錢包在「零知識證明」設定的「Play Integrity 服務」另外填這台服務端的網址即可，不必信任它、也不必是錢包的正式服務端。查驗端以這台服務端 `/info` 的 `playIntegrity.keyHash` 核對。
 
+### 6.1 不加入聯盟，直接轉給公開的服務端
+
+其他人自架的服務端可以替自己的錢包使用者代為設定：在對方的服務端加上
+
+```
+DIW_PLAY_INTEGRITY_UPSTREAM=https://<開啟公開模式的服務端>
+```
+
+- 不需要 Play Integrity 的金鑰，也不要在 `DIW_FEATURES` 加 `play-integrity`（兩者擇一）；不必加入對方的信任聯盟，對方也不必登錄你。
+- 錢包使用者只要設定自己的服務端，不必另填「Play Integrity 服務」。存取方式照這台自己的設定：`DIW_PLAY_INTEGRITY_TOKEN_SHA256`（未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`），或 `DIW_PLAY_INTEGRITY_PUBLIC=true`；次數先受這台的 `DIW_PLAY_INTEGRITY_PER_ADDRESS` 與 `DIW_PLAY_INTEGRITY_TOTAL` 限制。
+- `/info` 的 `playIntegrity` 公布上游的 `appId` 與 `keyHash`，查驗端核對的是同一把金鑰，電路照常可用。
+- 上游只看得到這台服務端的位址，這台所有錢包共用上游的每位址上限；使用的人多時，請上游調高 `DIW_PLAY_INTEGRITY_PER_ADDRESS`，或改用信任聯盟（5.2，上游以每個錢包分別計次）。上游沒開公開模式或連不上時，錢包會收到 502 `upstream_unavailable`。
+
 ## 7. 錢包端
 
 在錢包設定的「零知識證明」頁的「正式服務端」填入 `https://<你的網域>`，同一個網址用於中繼、zkTLS 查驗主機與年齡查驗主機。啟用 `zktls` 時：
