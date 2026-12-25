@@ -547,7 +547,7 @@ function zkReset(){
   $('zkSummary').textContent = last ? ('伺服器驗過 ' + last.count + ' 個零知識證明，可在瀏覽器再驗一次。') : '';
   $('zkSummary').className = '';
   $('zkTable').textContent = '';
-  $('zkReleases').textContent = zkReleases.length ? ('瀏覽器驗證程式：' + zkReleases.map(function(r){ return r.npm + ' ' + r.version + '（aztec-packages ' + String(r.revision || '').slice(0, 8) + '）'; }).join('；')) : '';
+  $('zkReleases').textContent = zkReleases.length ? ('瀏覽器驗證程式：' + zkReleases.map(function(r){ return r.npm + ' ' + r.version + '（aztec-packages ' + (r.tag || '') + '）'; }).join('；')) : '';
 }
 $('zkRun').addEventListener('click', function(){
   if (!last) return;

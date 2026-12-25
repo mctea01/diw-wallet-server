@@ -127,6 +127,14 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_SUBORDINATES_FILE=
 # Validity of the statements this server signs. Default: 24.
 # DIW_FEDERATION_LIFETIME_HOURS=24
+# Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them, then the superiors. A feature also enabled here is answered as federation_forward_order says.
+# DIW_FEDERATION_FORWARD=
+# Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor.
+# DIW_FEDERATION_FORWARD_ANCHORS=
+# Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age.
+# DIW_FEDERATION_SHARE=
+# local: a feature enabled here is answered here, and members answer only what this server lacks or fails at. federation: Play Integrity and OPRF requests are shared among members first (a superior may assign one back, answered here without relaying), and answered here when no member answers. zkPassport and Bonds age sessions enabled here always stay here. Default: local.
+# DIW_FEDERATION_FORWARD_ORDER=local
 
 # --- Project OPRF for zkPassport salted identifiers (features=oprf) ---
 # OPRF key, a BabyJubJub scalar (diw-server oprf-keygen prints one); required with oprf. Secret.
@@ -151,6 +159,10 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_PLAY_INTEGRITY_PACKAGE=diw.wallet.app
 # SHA-256 of the tokens that may use Play Integrity; defaults to zktls_token_sha256.
 # DIW_PLAY_INTEGRITY_TOKEN_SHA256=
+# Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private. Default: false.
+# DIW_PLAY_INTEGRITY_PUBLIC=false
+# Another server whose Play Integrity is public (play_integrity_public): wallets use Play Integrity here and this server passes their requests on, without keys of its own and without joining a federation. This server's token or play_integrity_public and the limits below still apply; the other server counts all of them under this server's address. Not with the play-integrity feature.
+# DIW_PLAY_INTEGRITY_UPSTREAM=
 # Tokens decoded for one client address per hour. Default: 20.
 # DIW_PLAY_INTEGRITY_PER_ADDRESS=20
 # Tokens decoded in all per hour. Default: 2000.

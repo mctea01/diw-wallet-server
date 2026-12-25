@@ -2,12 +2,6 @@ package diw.server
 
 import diw.wallet.core.util.DiwJson
 import diw.wallet.core.zk.native.bindings.zkpassportIntegrityKeyHash
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.plugins.origin
-import io.ktor.server.request.header
-import io.ktor.server.routing.Route
-import io.ktor.server.routing.get
-import io.ktor.server.routing.post
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -33,28 +27,8 @@ import kotlin.time.Instant
 /** Tokens decoded per client address in each [window], and in all per window. */
 data class IntegrityLimits(val perAddress: Int = 20, val total: Int = 2000, val window: Duration = 1.hours)
 
-/**
- * Play Integrity for zkPassport's Android FaceMatch circuits (wallet docs/design/zkpassport.md 5.5). The Cloud project
- * number and the response keys of the owner's app are platform secrets: the wallet asks for the project number behind
- * the server token, requests a classic token bound to its signed statement, and the server opens the token (A256KW and
- * A256GCM) and checks Google's ES256 signature. The answer holds what the circuit proves over: the signed payload, its
- * signature and the verification key, so only the owner's wallet sees the key; `/info` publishes its hash alone.
- */
-class IntegrityHost(
-    private val decryptionKey: ByteArray,
-    private val verificationKey: ECPublicKey,
-    private val cloudProject: String,
-    val packageName: String,
-    private val limits: IntegrityLimits,
-    private val clock: () -> Instant = { Clock.System.now() },
-    keyHash: (String) -> String = ::zkpassportIntegrityKeyHash,
-) {
-    /** The verification key as the circuits read it: x and y, 32 bytes each. */
-    val point: ByteArray = coordinate(verificationKey.w.affineX) + coordinate(verificationKey.w.affineY)
-
-    /** The key's hash for verifiers (the circuits' integrity key hash); null when the native library cannot tell it. */
-    val keyHash: String? = runCatching { keyHash(Base64.getEncoder().encodeToString(point)) }.getOrNull()
-
+/** Hourly Play Integrity allowances: [IntegrityLimits.perAddress] for each client and [IntegrityLimits.total] in all. */
+class IntegrityAllowance(private val limits: IntegrityLimits, private val clock: () -> Instant = { Clock.System.now() }) {
     private val counts = HashMap<String, Int>()
     private var total = 0
     private var windowStart = clock()
@@ -73,6 +47,35 @@ class IntegrityHost(
         total++
         true
     }
+}
+
+/**
+ * Play Integrity for zkPassport's Android FaceMatch circuits (wallet docs/design/zkpassport.md 5.5). The Cloud project
+ * number and the response keys of the owner's app are platform secrets: the wallet asks for the project number behind
+ * the server token, requests a classic token bound to its signed statement, and the server opens the token (A256KW and
+ * A256GCM) and checks Google's ES256 signature. The answer holds what the circuit proves over: the signed payload, its
+ * signature and the verification key, so only the owner's wallet sees the key; `/info` publishes its hash alone.
+ * With `play_integrity_public` any wallet may use the endpoints without the token (the project number is then public).
+ */
+class IntegrityHost(
+    private val decryptionKey: ByteArray,
+    private val verificationKey: ECPublicKey,
+    private val cloudProject: String,
+    val packageName: String,
+    private val limits: IntegrityLimits,
+    private val clock: () -> Instant = { Clock.System.now() },
+    keyHash: (String) -> String = ::zkpassportIntegrityKeyHash,
+) {
+    /** The verification key as the circuits read it: x and y, 32 bytes each. */
+    val point: ByteArray = coordinate(verificationKey.w.affineX) + coordinate(verificationKey.w.affineY)
+
+    /** The key's hash for verifiers (the circuits' integrity key hash); null when the native library cannot tell it. */
+    val keyHash: String? = runCatching { keyHash(Base64.getEncoder().encodeToString(point)) }.getOrNull()
+
+    private val allowance = IntegrityAllowance(limits, clock)
+
+    /** Takes one decoding from [address]'s allowance; false when it or the server's is used up. */
+    fun admit(address: String): Boolean = allowance.admit(address)
 
     /** `{cloud_project, package_name}` for the wallet's classic request. */
     fun config(): JsonObject = buildJsonObject {
@@ -169,36 +172,6 @@ class IntegrityHost(
         private fun coordinate(n: BigInteger): ByteArray {
             val bytes = n.toByteArray().dropWhile { it == 0.toByte() }.toByteArray()
             return ByteArray(32 - bytes.size) + bytes
-        }
-    }
-}
-
-fun Route.integrityRoutes(host: IntegrityHost, tokenHashes: List<ByteArray>) {
-    get("/integrity/v1/config") {
-        if (!bearerMatches(call.request.header("Authorization"), tokenHashes)) {
-            call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
-            return@get
-        }
-        call.respondJson(host.config())
-    }
-    post("/integrity/v1/decode") {
-        if (!bearerMatches(call.request.header("Authorization"), tokenHashes)) {
-            call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 Play Integrity 需要存取權杖")
-            return@post
-        }
-        val o = call.receiveLimited(16 shl 10)?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
-        val token = (o?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-        if (token == null) {
-            call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-            return@post
-        }
-        if (!host.admit(call.request.origin.remoteAddress)) {
-            call.respondError(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-            return@post
-        }
-        when (val answer = host.decode(token)) {
-            is IntegrityHost.Answer.Ok -> call.respondJson(answer.body)
-            is IntegrityHost.Answer.Invalid -> call.respondError(HttpStatusCode.BadRequest, answer.code, "The integrity token was not accepted")
         }
     }
 }

@@ -95,6 +95,19 @@ object ConfigKeys {
             ConfigKey("federation_key_pem", null, "The federation key PEM inline (a platform secret); wins over the file.", secret = true),
             ConfigKey("federation_subordinates_file", null, "JSON file of subordinate entities; makes this server an intermediate or Trust Anchor (fetch and list endpoints)."),
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
+            ConfigKey(
+                "federation_forward", null,
+                "Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them, then the superiors. A feature also enabled here is answered as federation_forward_order says.",
+            ),
+            ConfigKey("federation_forward_anchors", null, "Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor."),
+            ConfigKey(
+                "federation_share", null,
+                "Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age.",
+            ),
+            ConfigKey(
+                "federation_forward_order", "local",
+                "local: a feature enabled here is answered here, and members answer only what this server lacks or fails at. federation: Play Integrity and OPRF requests are shared among members first (a superior may assign one back, answered here without relaying), and answered here when no member answers. zkPassport and Bonds age sessions enabled here always stay here.",
+            ),
         ),
         "Project OPRF for zkPassport salted identifiers (features=oprf)" to listOf(
             ConfigKey("oprf_key", null, "OPRF key, a BabyJubJub scalar (diw-server oprf-keygen prints one); required with oprf.", secret = true),
@@ -109,6 +122,14 @@ object ConfigKeys {
             ConfigKey("play_integrity_verification_key", null, "Response verification key from Play Console (base64); required with play-integrity.", secret = true),
             ConfigKey("play_integrity_package", "diw.wallet.app", "Package name of the app the tokens are for."),
             ConfigKey("play_integrity_token_sha256", null, "SHA-256 of the tokens that may use Play Integrity; defaults to zktls_token_sha256."),
+            ConfigKey(
+                "play_integrity_public", "false",
+                "Let any wallet use Play Integrity without an access token, for tokens of play_integrity_package only and within the limits below. Anyone who asks then learns the Cloud project number; the keys stay private.",
+            ),
+            ConfigKey(
+                "play_integrity_upstream", null,
+                "Another server whose Play Integrity is public (play_integrity_public): wallets use Play Integrity here and this server passes their requests on, without keys of its own and without joining a federation. This server's token or play_integrity_public and the limits below still apply; the other server counts all of them under this server's address. Not with the play-integrity feature.",
+            ),
             ConfigKey("play_integrity_per_address", "20", "Tokens decoded for one client address per hour."),
             ConfigKey("play_integrity_total", "2000", "Tokens decoded in all per hour."),
         ),

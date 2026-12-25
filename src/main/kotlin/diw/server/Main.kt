@@ -200,6 +200,42 @@ class Server(
         )
     }
 
+    /** The forwardable features enabled here, by name (DESIGN 3.13). */
+    val localFeatures: Map<String, LocalFeature> = buildMap {
+        oprf?.let { put(ServerConfig.FEATURE_OPRF, OprfFeature(it)) }
+        integrity?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, IntegrityFeature(it)) }
+        config.playIntegrityUpstream?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, UpstreamIntegrityFeature(it, config.playIntegrityLimits)) }
+    }
+
+    /** Request forwarding inside the federation, when this server forwards or shares a feature. */
+    val forwarder: FederationForwarder? = federation
+        ?.takeIf { config.federation.forward.isNotEmpty() || config.federation.share.isNotEmpty() }
+        ?.let { FederationForwarder(config, it) }
+
+    /** Forwardable features this server runs on their own routes (DESIGN 4.2). */
+    val ownRouteFeatures: Set<String> get() = buildSet {
+        if (zkPassport != null) add(ServerConfig.FEATURE_ZKPASSPORT)
+        if (bondsAge != null) add(ServerConfig.FEATURE_BONDS_AGE)
+    }
+
+    /** This server's own `/info` block of a forwardable [feature]; null without one. */
+    suspend fun localInfo(feature: String): JsonObject? = when (feature) {
+        ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", zkPassportPairing != null) } }
+        else -> localFeatures[feature]?.info()
+    }
+
+    /**
+     * The `/info` block of a forwardable [feature]: the federation's for a feature in federation_forward (so every
+     * member publishes the same key), otherwise or when no member answers this server's own. A feature this server runs
+     * on its own routes always answers locally, so its own block stays.
+     */
+    suspend fun featureInfo(feature: String): JsonObject? {
+        val own = localInfo(feature)
+        if (feature in ownRouteFeatures) return own
+        val f = forwarder ?: return own
+        return if (feature in config.federation.forward) f.infoBlock(feature) ?: own else own
+    }
+
     /** The OpenID4VP mailbox for phone verifiers; requests and encrypted responses stay in memory. */
     val oid4vp: Oid4vpMailboxHost? = if (ServerConfig.FEATURE_OID4VP !in config.features) null else
         Oid4vpMailboxHost(config.publicUrl, config.oid4vp)
@@ -351,6 +387,8 @@ class Server(
             trustRoot?.let { put("signing_root_sha256", it.rootSha256) }
             verifier?.let { put("verifier_did", it.did) }
             put("settings_sha256", config.settingsDigest())
+            // What this server answers for other members (DESIGN 3.13); superiors route requests by it.
+            if (config.federation.share.isNotEmpty()) putJsonArray("shared_features") { config.federation.share.sorted().forEach { add(JsonPrimitive(it)) } }
         })
     }
 
@@ -411,6 +449,7 @@ class Server(
 
 fun Application.module(server: Server) {
     if (server.config.trustForwarded) install(XForwardedHeaders)
+    federationIntercept(server)
     install(WebSockets) {
         maxFrameSize = server.config.relay.maxFrame.toLong() + 1024
         pingPeriod = 20.seconds
@@ -427,7 +466,11 @@ fun Application.module(server: Server) {
                 put("version", serverVersion)
                 // The address wallets are sent to; a wallet that reached /info elsewhere warns about the mismatch.
                 put("publicUrl", server.config.publicUrl)
-                putJsonArray("features") { server.config.features.sorted().forEach { add(JsonPrimitive(it)) } }
+                // Forwarded features count as offered once a superior (or this server) publishes their block.
+                val blocks = Forwardable.infoKeys.keys.associateWith { server.featureInfo(it) }
+                val offered = server.config.features + server.localFeatures.keys +
+                    server.config.federation.forward.filter { it !in Forwardable.infoKeys || blocks[it] != null }
+                putJsonArray("features") { offered.sorted().forEach { add(JsonPrimitive(it)) } }
                 putJsonArray("native") { server.nativeBackends.forEach { add(JsonPrimitive(it)) } }
                 server.nativeVariant?.let { put("nativeVariant", it) }
                 // The web verifier's DID, for registering it or recognising it on the holder's consent screen.
@@ -444,15 +487,21 @@ fun Application.module(server: Server) {
                 // Which TW FidO service this server's SP account signs with; the account itself stays private.
                 server.twFido?.let { put("twfido", buildJsonObject { put("environment", it.environment.name) }) }
                 // The OPRF key verifiers accept salted identifiers under (its hash is the circuits' oprf_pk_hash).
-                server.oprf?.publicKey?.let { pk -> put("oprf", buildJsonObject { put("keyId", server.oprf.keyId); put("pk", pk) }) }
+                blocks[ServerConfig.FEATURE_OPRF]?.let { put("oprf", it) }
                 // The app and key hash verifiers accept zkPassport's Android FaceMatch under; the key itself stays private.
-                server.integrity?.keyHash?.let { hash ->
-                    put("playIntegrity", buildJsonObject { put("appId", server.integrity.packageName); put("keyHash", hash) })
+                blocks[ServerConfig.FEATURE_PLAY_INTEGRITY]?.let { block ->
+                    put("playIntegrity", buildJsonObject {
+                        block["appId"]?.let { put("appId", it) }
+                        block["keyHash"]?.let { put("keyHash", it) }
+                        // Whether wallets may use it here without an access token is this server's own setting.
+                        if (server.config.playIntegrityPublic) put("public", true)
+                    })
                 }
                 // Whether this server can prove zkPassport requests for its owner's wallet (DESIGN 3.9).
-                server.zkPassport?.let {
+                blocks[ServerConfig.FEATURE_ZKPASSPORT]?.let { block ->
                     put("zkpassport", buildJsonObject {
-                        put("available", it.isAvailable)
+                        block["available"]?.let { put("available", it) }
+                        // Pairing is this server's own (diw-server prover); it is never forwarded.
                         put("pairing", server.zkPassportPairing != null)
                     })
                 }
@@ -465,6 +514,25 @@ fun Application.module(server: Server) {
                         put("entityId", f.entityId)
                         putJsonArray("authorityHints") { server.config.federation.authorityHints.forEach { add(JsonPrimitive(it)) } }
                         put("superior", f.isSuperior)
+                        // What this server and the members it reaches offer (DESIGN 4.2).
+                        val settings = server.config.federation
+                        val c = FederationCapabilities.of(server)
+                        put("forwardOrder", settings.order)
+                        put("capabilities", buildJsonObject {
+                            putJsonArray("local") { c.local.sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("available") { c.available(settings.forward).sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("shared") { c.shared(settings.share, settings.forward).sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("total") { c.total.sorted().forEach { add(JsonPrimitive(it)) } }
+                            putJsonArray("members") {
+                                c.members.forEach { m ->
+                                    add(buildJsonObject {
+                                        put("entityId", m.entityId)
+                                        put("role", if (m.superior) "superior" else "subordinate")
+                                        putJsonArray("features") { m.features.sorted().forEach { add(JsonPrimitive(it)) } }
+                                    })
+                                }
+                            }
+                        })
                     })
                 }
             }
@@ -476,8 +544,7 @@ fun Application.module(server: Server) {
         server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes) }
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }
-        server.oprf?.let { oprfRoutes(it, server.config.oprfTokenHashes) }
-        server.integrity?.let { integrityRoutes(it, server.config.playIntegrityTokenHashes) }
+        forwardableRoutes(server)
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
         server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs) }
     }

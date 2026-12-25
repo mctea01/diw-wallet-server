@@ -114,6 +114,10 @@ data class ServerConfig(
     val playIntegrityPackage: String = DEFAULT_PACKAGE,
     /** SHA-256 of the tokens that may use Play Integrity; defaults to the zkTLS tokens. */
     val playIntegrityTokenHashes: List<ByteArray> = emptyList(),
+    /** Whether any wallet may use Play Integrity without a token (only for [playIntegrityPackage], within the limits). */
+    val playIntegrityPublic: Boolean = false,
+    /** A server with public Play Integrity this one passes wallets' requests to, instead of keys of its own. */
+    val playIntegrityUpstream: String? = null,
     val playIntegrityLimits: IntegrityLimits = IntegrityLimits(),
     /** SHA-256 of the tokens that may open OpenID4VP mailbox sessions; defaults to the zkTLS tokens. */
     val oid4vpTokenHashes: List<ByteArray> = emptyList(),
@@ -200,6 +204,10 @@ data class ServerConfig(
             "federation_key_pem" to secret(federation.keyPem),
             "federation_subordinates_file" to federation.subordinatesFile?.path,
             "federation_lifetime_hours" to federation.lifetimeHours.toString(),
+            "federation_forward" to federation.forward.sorted().joinToString(",").ifEmpty { null },
+            "federation_forward_anchors" to federation.forwardAnchors.joinToString(",").ifEmpty { null },
+            "federation_share" to federation.share.sorted().joinToString(",").ifEmpty { null },
+            "federation_forward_order" to federation.order,
             "oprf_key" to secret(oprfKey),
             "oprf_key_id" to oprfKeyId,
             "oprf_token_sha256" to hex(oprfTokenHashes),
@@ -210,6 +218,8 @@ data class ServerConfig(
             "play_integrity_verification_key" to secret(playIntegrity?.verificationKey),
             "play_integrity_package" to playIntegrityPackage,
             "play_integrity_token_sha256" to hex(playIntegrityTokenHashes),
+            "play_integrity_public" to playIntegrityPublic.toString(),
+            "play_integrity_upstream" to playIntegrityUpstream,
             "play_integrity_per_address" to playIntegrityLimits.perAddress.toString(),
             "play_integrity_total" to playIntegrityLimits.total.toString(),
             "oid4vp_token_sha256" to hex(oid4vpTokenHashes),
@@ -246,6 +256,8 @@ data class ServerConfig(
         const val FEATURE_ZKPASSPORT = "zkpassport"
         const val FEATURE_OID4VP = "oid4vp"
         const val FEATURE_PLAY_INTEGRITY = "play-integrity"
+        /** Features whose stateless endpoints federation members can answer for each other (DESIGN 3.13). */
+        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF, FEATURE_ZKPASSPORT, FEATURE_BONDS_AGE)
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
             FEATURE_ZKPASSPORT, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
@@ -378,6 +390,7 @@ data class ServerConfig(
             }
             val integrityTokens = hashes("play_integrity_token_sha256").ifEmpty { tokenHashes }
             val integrityPackage = str("play_integrity_package") ?: DEFAULT_PACKAGE
+            val integrityPublic = bool("play_integrity_public", false)
             require(IntegrityHost.validPackage(integrityPackage)) { "play_integrity_package must be an Android package name" }
             val integrity = if (FEATURE_PLAY_INTEGRITY !in features) null else {
                 // Checked here so a wrong value stops the start; the values themselves are never printed.
@@ -391,8 +404,18 @@ data class ServerConfig(
                 require(verification != null && IntegrityHost.verificationKey(verification) != null) {
                     "The play-integrity feature needs play_integrity_verification_key (Play Console response verification key, base64)"
                 }
-                require(integrityTokens.isNotEmpty()) { "The play-integrity feature needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it)" }
+                require(integrityPublic || integrityTokens.isNotEmpty()) {
+                    "The play-integrity feature needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it), or play_integrity_public=true"
+                }
                 PlayIntegrity(project.trim(), decryption.trim(), verification.trim())
+            }
+            val integrityUpstream = str("play_integrity_upstream")?.let { httpsUrl("play_integrity_upstream", it) }
+            if (integrityUpstream != null) {
+                require(FEATURE_PLAY_INTEGRITY !in features) { "play_integrity_upstream replaces the play-integrity feature; set one of them" }
+                require(integrityUpstream != publicUrl) { "play_integrity_upstream must be another server" }
+                require(integrityPublic || integrityTokens.isNotEmpty()) {
+                    "play_integrity_upstream needs play_integrity_token_sha256 or zktls_token_sha256 (diw-server hash-token prints it), or play_integrity_public=true"
+                }
             }
             val oid4vpTokens = hashes("oid4vp_token_sha256").ifEmpty { tokenHashes }
             if (FEATURE_OID4VP in features) {
@@ -422,9 +445,22 @@ data class ServerConfig(
                 keyPem = str("federation_key_pem")?.replace("\\n", "\n"),
                 subordinatesFile = str("federation_subordinates_file")?.let { File(it) },
                 lifetimeHours = int("federation_lifetime_hours", 24, 1..8760),
+                forward = list("federation_forward").toSet(),
+                forwardAnchors = list("federation_forward_anchors").map { httpsUrl("federation_forward_anchors", it) },
+                share = list("federation_share").toSet(),
+                order = str("federation_forward_order") ?: FederationSettings.ORDER_LOCAL,
             )
+            require(federation.order in FederationSettings.ORDERS) { "federation_forward_order must be one of ${FederationSettings.ORDERS.joinToString()}" }
+            for ((key, names) in listOf("federation_forward" to federation.forward, "federation_share" to federation.share)) {
+                val unknown = names - FORWARDABLE_FEATURES
+                require(unknown.isEmpty()) { "$key lists ${unknown.joinToString()}; only ${FORWARDABLE_FEATURES.joinToString()} can be forwarded" }
+                require(names.isEmpty() || FEATURE_FEDERATION in features) { "$key needs the federation feature" }
+            }
             if (FEATURE_FEDERATION in features) {
                 federation.subordinatesFile?.let { require(it.isFile) { "federation_subordinates_file not found: ${it.path}" } }
+                require(federation.forward.isEmpty() || federation.anchors.isNotEmpty() || federation.subordinatesFile != null) {
+                    "federation_forward needs superiors (federation_forward_anchors or federation_authority_hints) or subordinates (federation_subordinates_file)"
+                }
             }
             return ServerConfig(
                 publicUrl = publicUrl,
@@ -498,6 +534,8 @@ data class ServerConfig(
                 playIntegrity = integrity,
                 playIntegrityPackage = integrityPackage,
                 playIntegrityTokenHashes = integrityTokens,
+                playIntegrityPublic = integrityPublic,
+                playIntegrityUpstream = integrityUpstream,
                 playIntegrityLimits = IntegrityLimits(
                     perAddress = int("play_integrity_per_address", 20, 1..10_000),
                     total = int("play_integrity_total", 2000, 1..1_000_000),
@@ -528,4 +566,21 @@ data class FederationSettings(
     val keyPem: String? = null,
     val subordinatesFile: File? = null,
     val lifetimeHours: Int = 24,
-)
+    /** Features answered through the superiors first (DESIGN 3.13); here only when none answers. */
+    val forward: Set<String> = emptySet(),
+    /** Superiors tried in order for [forward]; empty uses [authorityHints]. */
+    val forwardAnchors: List<String> = emptyList(),
+    /** Features answered for other federation members, here or through a subordinate. */
+    val share: Set<String> = emptySet(),
+    /** Whether a feature enabled here is answered here first ([ORDER_LOCAL]) or shared among members first ([ORDER_FEDERATION]). */
+    val order: String = ORDER_LOCAL,
+) {
+    /** The superiors forwarded requests go to, in order. */
+    val anchors: List<String> get() = forwardAnchors.ifEmpty { authorityHints }
+
+    companion object {
+        const val ORDER_LOCAL = "local"
+        const val ORDER_FEDERATION = "federation"
+        val ORDERS = listOf(ORDER_LOCAL, ORDER_FEDERATION)
+    }
+}

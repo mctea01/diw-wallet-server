@@ -6,6 +6,11 @@ import diw.wallet.core.federation.FederationResolver
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.cio.CIO
@@ -16,6 +21,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
@@ -103,5 +109,57 @@ class FederationTest {
         assertFailsWith<IllegalArgumentException> { Federation.loadKey(missing) }
         assertTrue(Federation.parseSubordinates("""{"subordinates":[]}""").isEmpty())
         assertFailsWith<IllegalArgumentException> { Federation.parseSubordinates("""{"subordinates":[{"entity_id":"https://x"}]}""") }
+    }
+
+    /**
+     * A Trust Anchor without the Bonds age host (DESIGN 4.2) relays a wallet's session to the subordinate that shares
+     * it, and keeps reaching that subordinate for the session afterwards; requests no member signed are refused there.
+     */
+    @Test
+    fun anAnchorRelaysAFeatureItLacksToTheSubordinateThatSharesIt() = runBlocking<Unit> {
+        val anchorUrl = "http://127.0.0.1:${port()}"
+        val providerUrl = "http://127.0.0.1:${port()}"
+        val provider = Server(ServerConfig.from(mapOf(
+            "public_url" to providerUrl, "features" to "bonds-age,federation", "data_dir" to dir().path,
+            "federation_authority_hints" to anchorUrl, "federation_share" to "bonds-age",
+        )))
+        val subordinates = File(dir(), "subordinates.json")
+        subordinates.writeText(kotlinx.serialization.json.buildJsonObject {
+            put("subordinates", JsonArray(listOf(Federation.enrolment(providerUrl, listOf(provider.federation!!.publicJwk), listOf(Federation.SERVER_TYPE)))))
+        }.toString())
+        val anchor = Server(ServerConfig.from(mapOf(
+            "public_url" to anchorUrl, "features" to "relay,federation", "data_dir" to dir().path,
+            "federation_subordinates_file" to subordinates.path, "federation_forward" to "bonds-age",
+        )))
+        val engines = listOf(anchor to anchorUrl, provider to providerUrl).map { (s, url) ->
+            embeddedServer(CIO, port = io.ktor.http.Url(url).port, host = "127.0.0.1") { module(s) }.start(wait = false)
+        }
+        val http = HttpClient(Java)
+        try {
+            val info = Json.parseToJsonElement(http.get("$anchorUrl/info").bodyAsText()).jsonObject
+            assertTrue(info["features"]!!.jsonArray.any { it.jsonPrimitive.content == "bonds-age" })
+            assertEquals(HttpStatusCode.OK, http.get("$anchorUrl/api/zkp/config").status)
+            val created = http.post("$anchorUrl/api/zkp/sessions") {
+                contentType(ContentType.Application.Json)
+                setBody("""{"credentialSource":"government","minimumAge":20,"purpose":"test","mode":"relay"}""")
+            }
+            assertEquals(HttpStatusCode.OK, created.status, created.bodyAsText())
+            val session = Json.parseToJsonElement(created.bodyAsText()).jsonObject
+            // The holder answers the subordinate directly; the verifier keeps polling through the anchor.
+            assertTrue(session["responseUrl"]!!.jsonPrimitive.content.startsWith(providerUrl))
+            val id = session["sessionId"]!!.jsonPrimitive.content
+            val token = session["token"]!!.jsonPrimitive.content
+            val polled = http.get("$anchorUrl/api/zkp/sessions/$id?token=$token")
+            assertEquals(HttpStatusCode.OK, polled.status, polled.bodyAsText())
+            assertEquals("waiting", Json.parseToJsonElement(polled.bodyAsText()).jsonObject["state"]!!.jsonPrimitive.content)
+            assertEquals(HttpStatusCode.NotFound, http.get("$anchorUrl/api/zkp/sessions/unknown?token=x").status)
+
+            // A request with a signature of no member is refused before the route.
+            val forged = http.get("$providerUrl/api/zkp/sessions/$id?token=$token") { header(Forwardable.HEADER, "a.b.c") }
+            assertEquals(HttpStatusCode.Unauthorized, forged.status)
+        } finally {
+            http.close()
+            engines.forEach { it.stop(100, 500) }
+        }
     }
 }
