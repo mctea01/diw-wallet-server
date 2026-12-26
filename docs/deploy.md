@@ -181,9 +181,12 @@ Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是�
 
 | 程式庫 | 內容 | 需求 |
 | --- | --- | --- |
+| 加速版 `linux-x86_64-v3` | 與完整版相同，證明少約 7% 時間 | 與完整版相同，另需 CPU 支援 x86-64-v3（AVX2、BMI2；約 2013 年之後的 Intel、2015 年之後的 AMD，部分低階型號與虛擬 CPU 除外） |
 | 完整版 `linux-x86_64` | 全部後端（含 zkPDF、zkPassport 的 Barretenberg） | glibc 2.38 與 libstdc++ 13 以上（Ubuntu 24.04、Debian 13），CPU 支援 x86-64-v2（SSE4.2、POPCNT） |
 | 相容版 `linux-x86_64-compat` | TLSNotary、OPRF（也用來算 Play Integrity 的金鑰雜湊）、OpenAC；沒有 zkPDF 與 zkPassport | glibc 2.28 以上（Debian 10、Ubuntu 20.04、RHEL 8），任何 x86_64 CPU，不需 C++ 執行環境 |
 
+- CPU 不支援 x86-64-v3 時不會開啟加速版，直接用完整版。虛擬機的 CPU 型號若設成通用型（例如 QEMU 的 `qemu64`、`kvm64`），主機支援的指令不會露出，要改成 `host` 才用得到加速版。
+- zkPDF 與 zkPassport 證明使用程序可用的 CPU 數作為執行緒數，最多 8 個；容器設了 CPU 上限時以上限為準。
 - CPU 不支援 x86-64-v2 時不會開啟完整版（否則程序會因非法指令結束），直接改用相容版；glibc 或 libstdc++ 太舊時完整版開不起來，也會改用相容版。
 - `diw-server native-check` 不需設定檔，印出實際載入哪一版、有哪些後端，以及其他版本不能用的原因。`/info` 的 `nativeVariant` 也會顯示載入的版本。它在暫存目錄（/tmp）測試；服務本身把原生程式庫與 JNA 的 libjnidispatch.so 都解到 data_dir/native，所以 /tmp 掛載 noexec 的主機上 native-check 失敗而服務正常是可能的。
 - 另外自建或下載的程式庫可用 `DIW_NATIVE_LIBRARY=/路徑/libdiw_zk.so` 指定，取代內附的版本。

@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-25（網頁查驗端 `/verify` 與隱私頁支援英文、繁體中文、簡體中文、日文、韓文：依瀏覽器語言顯示、可手動切換，檢查訊息與錢包共用同一份翻譯；彙整身分憑證的各國證件號碼連同發證國、名稱與效期顯示）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-25（證明的執行緒數依可用 CPU 決定，x86_64 另附 AVX2 加速版原生程式庫）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -13,7 +13,7 @@
 - S3 之後加入的可選功能都已在 main：Bonds 年齡查驗主機、網頁查驗端、行動自然人憑證簽署、信任聯盟、本專案 OPRF、Play Integrity、自己的 zkPassport 證明器、臨時證明器、GraalVM 原生執行檔（實驗）；OpenID4VP 轉送信箱在錢包 P5 的 PR 中（見第 4 節）。
 - 沒有任何一種部署方式有實機驗收紀錄，見第 4 節。
 - 錢包以 git submodule 釘選在 `wallet/`，釘的是錢包 main 上的 commit（錢包 PR #173 的工具鏈升級：錢包改用 AGP 9.5 與 Gradle 9，服務端引入錢包建置，所以兩邊的 Gradle 要一起升到 9.x）。
-- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`、`verifier_zk` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。
+- 原生證明程式庫只在 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`、`verifier_zk` 啟用時載入。Linux 另附相容版（不含 Barretenberg、glibc 2.28、任何 x86_64 CPU），完整版因 CPU 或 glibc 不能用時自動改用；`diw-server native-check` 顯示結果與原因。CPU 支援 x86-64-v3 時優先用加速版（錢包 PR #258）；證明的執行緒數依可用 CPU 決定，最多 8 個。
 
 ## 2. 功能狀態
 
