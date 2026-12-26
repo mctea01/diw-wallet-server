@@ -22,9 +22,11 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -132,6 +134,41 @@ class ZkPdfHostTest {
         assertEquals("done", Json.parseToJsonElement(read().bodyAsText()).jsonObject.state())
         assertEquals(HttpStatusCode.OK, client.delete("$jobs/$second") { bearerAuth(token) }.status)
         assertEquals(HttpStatusCode.NotFound, read().status)
+    }
+
+    /** The prover cannot stop at once: what it still reports, or even finishes, must not bring a cancelled job back. */
+    @Test
+    fun aCancelledJobStaysCancelled() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val started = CompletableDeferred<Unit>()
+            val cancelled = CompletableDeferred<Unit>()
+            val reported = CompletableDeferred<Unit>()
+            val read = CompletableDeferred<Unit>()
+            val engine = object : ZkPdfEngine by FakeEngine() {
+                override suspend fun prove(statement: ZkPdfStatement, witness: ZkPdfWitness, progress: (String, Int, Int) -> Unit) =
+                    withContext(NonCancellable) {
+                        started.complete(Unit)
+                        cancelled.await()
+                        progress("sha_content", 0, 1)
+                        reported.complete(Unit)
+                        read.await()
+                        ZkResult.Ok(output)
+                    }
+            }
+            val host = ZkPdfHost(engine, { true }, { true })
+            val id = (host.submit(body(), scope) as ZkPdfHost.Submitted.Ok).id
+            withTimeout(10_000) { started.await() }
+            assertTrue(host.cancel(id))
+            cancelled.complete(Unit)
+            withTimeout(10_000) { reported.await() }
+            assertEquals("cancelled", host.status(id)!!.state())
+            read.complete(Unit)
+            until { scope.coroutineContext.job.children.none() }
+            assertEquals("cancelled", host.status(id)!!.state())
+        } finally {
+            scope.cancel()
+        }
     }
 
     /** A server that just started takes jobs while the circuit files download; a failed download is reported and retried. */

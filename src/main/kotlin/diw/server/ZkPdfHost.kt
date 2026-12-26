@@ -123,14 +123,14 @@ class ZkPdfHost(
     }
 
     private suspend fun prove(request: ZkPdfRemote.Request, entry: Entry): JsonObject {
-        entry.state = buildJsonObject { put("state", "running") }
+        report(entry, buildJsonObject { put("state", "running") })
         val result = ZkPdfRemote.proveAll(engine, request) { kind, done, total ->
-            entry.state = buildJsonObject {
+            report(entry, buildJsonObject {
                 put("state", "running")
                 put("kind", kind)
                 put("done", done)
                 put("total", total)
-            }
+            })
         }
         return when (result) {
             is ZkResult.Ok -> buildJsonObject {
@@ -148,9 +148,14 @@ class ZkPdfHost(
         put("retryable", retryable)
     }
 
+    /** Sets the state of a job that has not finished: a cancelled one stays cancelled while its worker still stops. */
+    private fun report(entry: Entry, state: JsonObject) = synchronized(jobs) {
+        if (entry.finished == null) entry.state = state
+    }
+
     private fun finish(entry: Entry, state: JsonObject) = synchronized(jobs) {
-        entry.state = state
-        entry.finished = clock()
+        report(entry, state)
+        if (entry.finished == null) entry.finished = clock()
     }
 
     /** The job's state with its result once done; null for an unknown id. */
