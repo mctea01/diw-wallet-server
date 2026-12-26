@@ -155,10 +155,10 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
 
 常駐的小主機當信任聯盟的上級，Cloud Run 只替它產生 zkPassport 證明（設定的關係見 [configuration.md](configuration.md) 5.2）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
 
-1. 存放區同第 5 節第 1 步。網址在部署前就能算出：`https://diw-compute-<專案編號>.<區域>.run.app`。
+1. 存放區同第 5 節第 1 步。網址就是這台在聯盟中的身分，之後改名要重新登錄，所以先決定：自己的子網域（見下方「自己的網域」），或部署前就能算出的 `https://diw-compute-<專案編號>.<區域>.run.app`。
 2. `keygen /out/federation.pem https://<網址> federation` 產生聯盟金鑰，記下印出的指紋。`server.conf`：
    ```
-   DIW_PUBLIC_URL=https://diw-compute-<專案編號>.<區域>.run.app
+   DIW_PUBLIC_URL=https://<網址>
    DIW_FEATURES=federation,zkpassport
    DIW_ZKPASSPORT_TOKEN_SHA256=<權杖的 SHA-256>
    DIW_FEDERATION_AUTHORITY_HINTS=https://<小主機>
@@ -173,10 +173,24 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
    curl -X POST https://<小主機>/zkpassport/v1/jobs -H "Authorization: Bearer <權杖>" -H 'Content-Type: application/json' -d '{}'
    ```
 
+自己的網域（在第 5 步登錄之前完成）：
+
+1. 用同一個 Google 帳號在 Search Console 驗證根網域。
+2. 建立對應並印出要加的 DNS 記錄（子網域是一筆指向 `ghs.googlehosted.com` 的 CNAME）：
+   ```sh
+   gcloud beta run domain-mappings create --service diw-compute --domain <網址> --region <區域>
+   gcloud beta run domain-mappings describe --domain <網址> --region <區域> --format='yaml(status.resourceRecords,status.conditions)'
+   ```
+3. DNS 在 Cloudflare 時選「僅 DNS」，之後也維持；開啟代理會讓憑證的簽發與更新失敗。
+4. 等 `CertificateProvisioned` 變成 `True`（通常約 15 分鐘，最長 24 小時），之後還要幾分鐘才能連線。這段期間紀錄裡大量 `/.well-known/acme-challenge/` 的 302 來自 Google 前端，不是服務端的轉址，不必處理，也不要刪除重建對應。
+
+網域對應是 Google 的預覽功能，只有部分區域可用（含 `asia-east1`）。
+
 費用與注意：
 
 - 從執行個體啟動計費到關閉，最後一個請求之後的閒置時間（最多約 15 分鐘）也算。以 2026 年 12 月的[價格](https://cloud.google.com/run/pricing)，4 vCPU、8 GiB 每小時約 0.32 美元，每月約前 15 小時免費；`minScale` 設 1 約每月 230 美元。
-- 小主機的 `/info` 會向下級查詢能力（快取 10 分鐘），也會喚醒 Cloud Run。建議在 Google Cloud 計費頁替這個專案的 Cloud Run 建立「Spend cap enforcement」預算，超過就停止服務；一般預算只會通知。
+- 小主機的 `/info` 會向下級查詢能力（快取 10 分鐘），也會喚醒 Cloud Run。建議在 Google Cloud 計費頁替這個專案的 Cloud Run 建立「Spend cap enforcement」預算，超過就停止服務到下個月；一般預算只會通知。金額用的是計費帳戶的幣別（台幣帳戶填 10 就是 10 元台幣，約一小時），並以未扣免費額度的金額計算。
+- 每次部署新版本都會啟動一台執行個體，閒置關閉前同樣計費；集中修改後再部署。
 - 縮到 0 之後的第一次請求可能逾時（小主機讀取下級資料的上限是 3 秒，轉送是 10 秒），約一分鐘後重試。
 - 年齡查驗通常由手機驗證，小主機只轉送，不必移到 Cloud Run。要在服務端驗證時，才在 Cloud Run 加 `bonds-age` 與 `DIW_BONDS_AGE_VERIFY=true`；每次冷啟動會重新下載約 0.9 GB 的驗證金鑰。
 
