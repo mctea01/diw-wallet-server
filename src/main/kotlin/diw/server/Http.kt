@@ -42,9 +42,11 @@ internal fun ApplicationCall.clientKey(): String =
  * The body as text, or null when it is longer than [max] bytes, or when a federation member signed a different
  * body for this request.
  */
-internal suspend fun ApplicationCall.receiveLimited(max: Int): String? {
+internal suspend fun ApplicationCall.receiveLimited(max: Int): String? = receiveLimitedBytes(max)?.decodeToString()
+
+internal suspend fun ApplicationCall.receiveLimitedBytes(max: Int): ByteArray? {
     val bytes = receiveChannel().readRemaining(max.toLong() + 1).readByteArray()
     if (bytes.size > max) return null
     attributes.getOrNull(SignedBodyHash)?.let { if (it != bodyHash(bytes)) return null }
-    return bytes.decodeToString()
+    return bytes
 }

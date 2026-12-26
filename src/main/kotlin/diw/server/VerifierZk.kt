@@ -22,7 +22,7 @@ private val log = LoggerFactory.getLogger("diw.server.verifier")
  * The web verifier's zero-knowledge checks (DESIGN 3.6, verifier_zk): zkPDF evidence of document-derived credentials
  * through the native verifier, with the verification keys installed under the data directory, and the proofs it
  * checked for the page's optional second check in the browser ([ZkWebAssets]). [ready] reports whether the native
- * library has UltraHonk. [withCrs] keeps the full CRS (installed by the zkpassport prover): Barretenberg keeps the first
+ * library has UltraHonk. [withCrs] keeps the full CRS (installed by the zkpassport or zkpdf prover): Barretenberg keeps the first
  * CRS a process gives it, so a server that also proves must not verify with the ceremony constants alone.
  */
 class VerifierZk(private val store: FileZkAssetStore, private val ready: () -> Boolean, private val withCrs: Boolean) {
@@ -37,7 +37,7 @@ class VerifierZk(private val store: FileZkAssetStore, private val ready: () -> B
     private fun ids(): List<String> = ZkPdfStatement.COMPOSITIONS.flatMap { ZkPdfAssets.required(it, false) }.distinct()
         .filter { withCrs || it !in ZkPdfAssets.CRS }
 
-    /** Installs the missing keys (pinned hashes, fetched once); the CRS is left to the zkpassport prover. */
+    /** Installs the missing keys (pinned hashes, fetched once); the CRS is left to the prover. */
     suspend fun install() {
         for (id in ids()) {
             if (store.path(id) != null || id in ZkPdfAssets.CRS) continue

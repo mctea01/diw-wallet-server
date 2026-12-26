@@ -18,8 +18,9 @@
 | `play-integrity` | `/integrity/v1/*` | 無 | `DIW_PLAY_INTEGRITY_CLOUD_PROJECT`、`DIW_PLAY_INTEGRITY_DECRYPTION_KEY`、`DIW_PLAY_INTEGRITY_VERIFICATION_KEY` | 需要 | `oprf`（相容版有） | 可 |
 | `oid4vp` | `/oid4vp/v1/*` | 無 | 無 | 需要 | 不需要 | 可 |
 | `zkpassport` | `/zkpassport/v1/jobs` | `DIW_ZKPASSPORT_TOKEN_SHA256`（不可沿用 zkTLS 權杖） | 無 | 專用權杖 | `zkpdf`（只有完整版） | 不保證，建議另一台 |
+| `zkpdf` | `/v1/zkpdf/jobs`、`/v1/health` | `DIW_ZKPDF_TOKEN_SHA256` 或 `DIW_ZKPASSPORT_TOKEN_SHA256`（不可沿用 zkTLS 權杖） | 無 | 專用權杖 | `zkpdf`（只有完整版） | 不可 |
 
-- 存取權杖只存 SHA-256；除了 `zkpassport`，各功能自己的 `*_TOKEN_SHA256` 未設定時都沿用 `DIW_ZKTLS_TOKEN_SHA256`，錢包只要填一個權杖。
+- 存取權杖只存 SHA-256；除了 `zkpassport` 與 `zkpdf`，各功能自己的 `*_TOKEN_SHA256` 未設定時都沿用 `DIW_ZKTLS_TOKEN_SHA256`，錢包只要填一個權杖。
 - 「只放 secret 的值」寫在權限 0600 的 `server.conf`，或 Cloud Run 的 Secret Manager、Cloudflare 的 secret；不要提交、不要貼到對話或 issue。`diw-server config` 與 `/info` 都只顯示 `<set>`。
 - 需要原生程式庫的功能，程式庫缺少對應後端時服務照常啟動，但 `/healthz` 回 503，`diw-server native-check` 會說明原因。
 
@@ -30,7 +31,7 @@
 | 範例 | 功能 | 用途 |
 |---|---|---|
 | [small-host.conf](../deploy/examples/small-host.conf) | `relay,zktls,oprf,play-integrity,oid4vp` | 1 GB VPS：錢包需要的公開服務全部放一台；原生程式庫用相容版也可以 |
-| [own-prover.conf](../deploy/examples/own-prover.conf) | `zkpassport` | 另一台記憶體較大的主機，只替自己的錢包產生 zkPassport 證明 |
+| [own-prover.conf](../deploy/examples/own-prover.conf) | `zkpassport,zkpdf` | 另一台記憶體較大的主機，只替自己的錢包產生 zkPassport 與 zkPDF 證明 |
 
 ## 3. 各功能
 
@@ -43,11 +44,10 @@
 - **本專案 OPRF**（`/oprf/v1/*`，可選，`features` 加 `oprf`）：錢包以 zkPassport 電路產生「加鹽唯一識別碼」時使用的單一金鑰 OPRF（錢包 `docs/design/zkpassport.md` 5.5）。服務端只看到盲化後的點，看不到護照資料或私密 nullifier；金鑰只放在 secret，公鑰列在 `/oprf/v1/key` 與 `/info`。回答需要存取權杖，每個位址每小時有次數上限。需要含 `oprf` 的原生程式庫（錢包原生建置的 `zkpdf` 會一併開啟），否則 `/healthz` 回 503。
 - **Play Integrity**（`/integrity/v1/*`，可選，`features` 加 `play-integrity`）：錢包回應要求「平台完整性」人臉比對的 zkPassport 請求時，以 zkPassport 的官方 Android 電路證明 App 與裝置的 Play Integrity 結果（錢包 `docs/design/zkpassport.md` 5.5）。錢包以存取權杖從 `/integrity/v1/config` 取得 Cloud 專案編號、向 Google 要求綁定聲明的權杖，再交給 `/integrity/v1/decode` 解開（A256KW、A256GCM）並驗證 Google 的 ES256 簽章、套件名稱與時間。專案編號與兩把金鑰只放在 secret；`/info` 只列出套件名稱與驗證金鑰的雜湊（`playIntegrity.keyHash`），本錢包的查驗端以它核對。需要含 `oprf` 的原生程式庫算雜湊（相容版也有），否則 `/healthz` 回 503。
 - **自己的 zkPassport 證明器**（`/zkpassport/v1/jobs`，可選，`features` 加 `zkpassport`）：手機較慢或記憶體不足時，錢包把護照晶片的 SOD 與 DG1（不含照片 DG2）送到使用者自己的服務端產生 zkPassport 回應證明，再由手機送出。只接受持有專用權杖的請求（`zkpassport_token_sha256`，不沿用也不可等於可能分享出去的 zkTLS 權杖）；晶片資料與結果只放在記憶體，結果讀取一次即刪除，未讀取的 10 分鐘後刪除。一次證明一個，需要含 `zkpdf` 的原生程式庫（UltraHonk），否則 `/healthz` 回 503；記憶體高峰視護照簽章演算法而定，1 GB 主機可能不夠。建議與分享給他人的正式服務端分開，另跑一個只開 `zkpassport` 的實例。
+- **自己的 zkPDF 證明器**（`/v1/zkpdf/jobs`，可選，`features` 加 `zkpdf`）：手機較慢或記憶體不足時，錢包把要證明的 PDF 頁面內容送到使用者自己的服務端產生 zkPDF 證明，再由手機驗證後使用。服務端看得到那幾頁的內容（含沒有要揭露的欄位），看不到整份 PDF；請求與結果只放在記憶體，結果最多留 10 分鐘。權杖未另設時沿用 `DIW_ZKPASSPORT_TOKEN_SHA256`。一次證明一個，與 zkPassport 共用；啟動時下載約 200 MB 的電路檔，證明時整個程序約需 2.5 GB（手機版電路）到 4 GB（桌面版）記憶體。錢包在「設定、零知識證明、進階」的自架主機填這台的網址與權杖，兩種證明都由它處理。與錢包 repo 的 `tools/zk-prover-server` 端點相同，擇一使用即可。
 - **臨時證明器**（`diw-server prover`）：不需設定檔與權杖，在家用電腦執行後印出一次性的 QR Code，錢包掃描即可在同一個內網使用上面的證明器。只回應內網位址，以每次啟動新產生、由配對碼釘選的憑證走 TLS（手機正式版不允許內網明文 HTTP），配對碼用過一次即失效，之後的請求另以配對時導出的金鑰封裝並防止重送；關閉程式即結束。
 - **OpenID4VP 轉送信箱**（`/oid4vp/v1/*`，可選，`features` 加 `oid4vp`）：手機當查驗方做線上查驗時，代收持卡人錢包取得請求與送出回應的網址。回應是以查驗方手機的金鑰加密的 JWE，服務端只轉存密文；回應被取走一次即刪除，未取走的 10 分鐘後刪除，全部只在記憶體。開工作階段需要存取權杖（`DIW_OID4VP_TOKEN_SHA256`，未設定時沿用 `DIW_ZKTLS_TOKEN_SHA256`）。
 - **健康檢查**（`/healthz`）與**版本資訊**（`/info`，含設定摘要 `settingsSha256`）。
-
-沒有 zkPDF 證明器：錢包的「送到自架主機產生」用的是錢包 repo 的 `tools/zk-prover-server`。
 
 ## 4. 金鑰與權杖
 

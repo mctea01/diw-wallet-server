@@ -1,6 +1,6 @@
-# Cloud Run service for the heavy work of a federation whose anchor is a small always-on host (zkPassport proofs, and
-# Bonds age checks with bonds_age_verify); docs/deploy.md section 5.1 has the steps. Replace PROJECT and REGION first.
-# A server that also runs relay, zktls or the web verifier uses service.yaml instead.
+# Cloud Run service for the heavy work of a federation whose anchor is a small always-on host (zkPassport and zkPDF
+# proofs, and Bonds age checks with bonds_age_verify); docs/deploy.md section 5.1 has the steps. Replace PROJECT and REGION first.
+# It also fits every other feature beside the proofs; a server without proofs is cheaper with service.yaml.
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
@@ -20,8 +20,9 @@ spec:
         run.googleapis.com/startup-cpu-boost: "true"
     spec:
       serviceAccountName: diw-compute-run@PROJECT.iam.gserviceaccount.com
-      timeoutSeconds: 900
-      containerConcurrency: 80
+      # As long as service.yaml allows, for relay connections when that feature is on.
+      timeoutSeconds: 3600
+      containerConcurrency: 200
       containers:
         - image: REGION-docker.pkg.dev/PROJECT/ghcr/mctea01/diw-wallet-server:latest
           ports:

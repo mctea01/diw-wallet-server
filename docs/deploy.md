@@ -151,15 +151,15 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
 - 每條 WebSocket 連線最長 60 分鐘，中繼房間的上限是 15 分鐘，不受影響。
 - 閒置後第一次連線需要冷啟動（JVM 映像數秒，原生映像不到 1 秒）。要避免可把 `minScale` 改為 1，但會持續計費。
 
-### 5.1 只做聯盟的重運算（zkPassport 證明）
+### 5.1 聯盟的重運算（zkPassport 與 zkPDF 證明）
 
-常駐的小主機當信任聯盟的上級，Cloud Run 只替它產生 zkPassport 證明（設定的關係見 [configuration.md](configuration.md) 5.2）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
+常駐的小主機當信任聯盟的上級，Cloud Run 替它產生 zkPassport 證明，也直接替錢包產生 zkPDF 證明（設定的關係見 [configuration.md](configuration.md) 5.2）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
 
 1. 存放區同第 5 節第 1 步。網址就是這台在聯盟中的身分，之後改名要重新登錄，所以先決定：自己的子網域（見下方「自己的網域」），或部署前就能算出的 `https://diw-compute-<專案編號>.<區域>.run.app`。
 2. `keygen /out/federation.pem https://<網址> federation` 產生聯盟金鑰，記下印出的指紋。`server.conf`：
    ```
    DIW_PUBLIC_URL=https://<網址>
-   DIW_FEATURES=federation,zkpassport
+   DIW_FEATURES=federation,zkpassport,zkpdf
    DIW_ZKPASSPORT_TOKEN_SHA256=<權杖的 SHA-256>
    DIW_FEDERATION_AUTHORITY_HINTS=https://<小主機>
    DIW_FEDERATION_SHARE=zkpassport
@@ -172,6 +172,22 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
    ```sh
    curl -X POST https://<小主機>/zkpassport/v1/jobs -H "Authorization: Bearer <權杖>" -H 'Content-Type: application/json' -d '{}'
    ```
+
+zkPDF 不經小主機轉送：錢包「零知識證明」進階設定的自架主機直接填 `https://<網址>` 與同一個 zkPassport 權杖，zkPassport 與 zkPDF 都由 Cloud Run 處理。以 `curl -H "Authorization: Bearer <權杖>" https://<網址>/v1/health` 列出電路組合表示可用。
+
+要讓這台同時提供全部功能時，在 `server.conf` 加上：
+
+```
+DIW_FEATURES=relay,zktls,bonds-age,verifier,oid4vp,federation,zkpassport,zkpdf
+DIW_ZKTLS_TOKEN_SHA256=<與小主機相同的 SHA-256，錢包只要一個權杖>
+DIW_VERIFIER_ZK=true
+DIW_FEDERATION_FORWARD=play-integrity,oprf
+DIW_FEDERATION_SHARE=zkpassport,bonds-age
+```
+
+- 再各以 `keygen` 產生簽章金鑰與查驗端金鑰，照第 5 節第 4 步的寫法放進 `DIW_SIGNING_KEY_PEM` 與 `DIW_VERIFIER_KEY_PEM`；`DIW_FEDERATION_KEY_PEM` 不可更換，否則要重新登錄。
+- Play Integrity 與 OPRF 由小主機回應，金鑰不必複製過來；小主機的 `DIW_FEDERATION_SHARE` 要含這兩項。行動自然人憑證簽署綁定 SP 帳號，留在小主機。
+- 錢包的「正式服務端」建議仍指向小主機：中繼這類輕量連線若走 Cloud Run，也以整台 4 vCPU 計費。
 
 自己的網域（在第 5 步登錄之前完成）：
 
@@ -221,7 +237,7 @@ Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是�
 
 ## 7. 小型或較舊的主機（原生證明程式庫）
 
-只有 `zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify=true` 與 `verifier_zk=true` 會載入原生證明程式庫；只開 `relay`、`verifier`（不設 `verifier_zk`）、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
+只有 `zktls`、`oprf`、`zkpassport`、`zkpdf`、`play-integrity`、`bonds_age_verify=true` 與 `verifier_zk=true` 會載入原生證明程式庫；只開 `relay`、`verifier`（不設 `verifier_zk`）、`twfido`、`federation` 時完全不載入，任何 x86_64 Linux 都能跑。需要時依序嘗試：
 
 | 程式庫 | 內容 | 需求 |
 | --- | --- | --- |
@@ -235,7 +251,7 @@ Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是�
 - `diw-server native-check` 不需設定檔，印出實際載入哪一版、有哪些後端，以及其他版本不能用的原因。`/info` 的 `nativeVariant` 也會顯示載入的版本。它在暫存目錄（/tmp）測試；服務本身把原生程式庫與 JNA 的 libjnidispatch.so 都解到 data_dir/native，所以 /tmp 掛載 noexec 的主機上 native-check 失敗而服務正常是可能的。
 - 另外自建或下載的程式庫可用 `DIW_NATIVE_LIBRARY=/路徑/libdiw_zk.so` 指定，取代內附的版本。
 - 容器映像以 Ubuntu 24.04 為底，主機的 glibc 版本不影響映像內的完整版；CPU 的限制仍然適用。
-- 1 GB 主機適合用相容版跑 zkTLS 查驗主機、OPRF 與 Play Integrity；zkPassport 證明需要約 1 至 2 GB 記憶體，不建議放在同一台。
+- 1 GB 主機適合用相容版跑 zkTLS 查驗主機、OPRF 與 Play Integrity；zkPassport 證明需要約 1 至 2 GB、zkPDF 證明約 2.5 至 4 GB 記憶體，不建議放在同一台。
 
 ## 8. 原生執行檔（實驗）
 

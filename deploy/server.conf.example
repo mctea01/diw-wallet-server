@@ -11,7 +11,7 @@
 # --- General ---
 # Address wallets use, e.g. https://diw.example.org; session links, relay and web verifier URLs are built from it.
 DIW_PUBLIC_URL=https://diw.example.org
-# Enabled features, comma separated: relay, zktls, bonds-age, verifier, twfido, federation, oprf, zkpassport, oid4vp. Default: relay.
+# Enabled features, comma separated: relay, zktls, bonds-age, verifier, twfido, federation, oprf, play-integrity, zkpassport, zkpdf, oid4vp. Default: relay.
 # DIW_FEATURES=relay
 # Contact address for the certificate authority; read by the bundled Caddy configuration, not by the server.
 # DIW_ACME_EMAIL=admin@example.org
@@ -187,3 +187,7 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_ZKPASSPORT_RPC=
 # Ethereum Sepolia node for test requests; defaults to the wallet's public node.
 # DIW_ZKPASSPORT_SEPOLIA_RPC=
+
+# --- Own zkPDF prover (features=zkpdf) ---
+# SHA-256 of the owner's tokens that may send PDF pages for proving; defaults to zkpassport_token_sha256 (the wallet has one address and token for both provers) and is never one of zktls_token_sha256.
+# DIW_ZKPDF_TOKEN_SHA256=
