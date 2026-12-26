@@ -149,13 +149,13 @@ class IntegrityHostTest {
     fun allowancesResetEachWindow() {
         var clock = now
         val host = host { clock }
-        assertTrue(host.admit("a"))
-        assertTrue(host.admit("a"))
-        assertFalse(host.admit("a"))
-        assertTrue(host.admit("b"))
-        assertFalse(host.admit("c"))
+        assertEquals(Admission.OK, host.admit("a"))
+        assertEquals(Admission.OK, host.admit("a"))
+        assertEquals(Admission.RATE_LIMITED, host.admit("a"))
+        assertEquals(Admission.OK, host.admit("b"))
+        assertEquals(Admission.BUSY, host.admit("c"))
         clock += 61.minutes
-        assertTrue(host.admit("a"))
+        assertEquals(Admission.OK, host.admit("a"))
     }
 
     @Test

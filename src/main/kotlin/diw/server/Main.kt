@@ -210,7 +210,7 @@ class Server(
     /** Request forwarding inside the federation, when this server forwards or shares a feature. */
     val forwarder: FederationForwarder? = federation
         ?.takeIf { config.federation.forward.isNotEmpty() || config.federation.share.isNotEmpty() }
-        ?.let { FederationForwarder(config, it) }
+        ?.let { FederationForwarder(config, it, ::localLoad) }
 
     /** Forwardable features this server runs on their own routes (DESIGN 4.2). */
     val ownRouteFeatures: Set<String> get() = buildSet {
@@ -222,6 +222,16 @@ class Server(
     suspend fun localInfo(feature: String): JsonObject? = when (feature) {
         ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", zkPassportPairing != null) } }
         else -> localFeatures[feature]?.info()
+    }
+
+    /** Whether the zkPassport prover has what it proves with; a test's stand-in needs no CRS. */
+    private val zkPassportReady: () -> Boolean = if (zkPassportProving != null) ({ true }) else ({ crsDirectory() != null })
+
+    /** How busy a forwardable [feature] is here, for federation members (DESIGN 4.2); null when it does not run here. */
+    fun localLoad(feature: String): FeatureLoad? = when (feature) {
+        ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { if (it.isAvailable && zkPassportReady()) it.load() else FeatureLoad.FULL }
+        ServerConfig.FEATURE_BONDS_AGE -> bondsAge?.load()
+        else -> localFeatures[feature]?.load()
     }
 
     /**
@@ -539,14 +549,14 @@ fun Application.module(server: Server) {
             call.respondText(body.toString(), ContentType.Application.Json)
         }
         server.relay?.let { relayRoutes(it) }
-        server.bondsAge?.let { bondsAgeRoutes(it, server.config.bondsAge) }
+        server.bondsAge?.let { bondsAgeRoutes(it, server.config.bondsAge, server.forwarder) }
         server.verifier?.let { verifierRoutes(it, server.standardVerifier, server.config.verifierAccessToken, server.verifierZk, server.zkPassportWeb) }
         server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes) }
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }
         forwardableRoutes(server)
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
-        server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs) }
+        server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs, server.forwarder) }
     }
 }
 

@@ -83,6 +83,17 @@ class BondsAge(
     /** Sessions waiting or in use. */
     val size: Int get() = sessions.size
 
+    /** Open sessions, of those the server holds at once. */
+    fun load(): FeatureLoad = synchronized(sessions) {
+        prune()
+        FeatureLoad(sessions.size, limits.maxSessions)
+    }
+
+    private fun prune() {
+        val now = Clock.System.now()
+        sessions.values.removeIf { now > it.deadline }
+    }
+
     /** [maxPackageVersion] is the newest proof the checking side accepts: the relaying wallet's z, else this server's. */
     fun create(source: BondsCredentialSource, minimumAge: Int, purpose: String, relay: Boolean, address: String,
                maxPackageVersion: Int = serverMaxPackageVersion): Created {
@@ -91,10 +102,11 @@ class BondsAge(
         }
         val now = Clock.System.now()
         synchronized(sessions) {
-            sessions.values.removeIf { now > it.deadline }
-            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
-                return Created.Refused(HttpStatusCode.TooManyRequests, "busy", "Too many open sessions")
+            prune()
+            if (sessions.values.count { it.creator == address } >= limits.perAddress) {
+                return Created.Refused(HttpStatusCode.TooManyRequests, "rate_limited", "Too many open sessions of yours")
             }
+            if (sessions.size >= limits.maxSessions) return Created.Refused(HttpStatusCode.TooManyRequests, "busy", "Too many open sessions")
             val id = token(16)
             val request = BondsAgeRequest.create(minimumAge, source, purpose, "$publicUrl/api/zkp/response/$id", now,
                 maxPackageVersion = maxPackageVersion)
@@ -169,7 +181,11 @@ class BondsAge(
     }
 }
 
-fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
+fun Route.bondsAgeRoutes(
+    service: BondsAge, limits: BondsAgeLimits,
+    /** Other members that take a session while this server is full. */
+    forwarder: FederationForwarder? = null,
+) {
     get("/api/zkp/config") {
         val server = service.serverVerification
         call.respondJson(buildJsonObject {
@@ -186,7 +202,8 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
         })
     }
     post("/api/zkp/sessions") {
-        val body = call.receiveLimited(16 shl 10)?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val text = call.receiveLimited(16 shl 10)
+        val body = text?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body required")
         val source = when (body.str("credentialSource")) {
             "selfIssued", "s" -> BondsCredentialSource.SELF_ISSUED
@@ -206,7 +223,10 @@ fun Route.bondsAgeRoutes(service: BondsAge, limits: BondsAgeLimits) {
         if (z !in 1..newest) return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "z is 1 to $newest")
         val max = if (relay) z else service.serverMaxPackageVersion
         when (val created = service.create(source, age, body.str("purpose").orEmpty(), relay, call.clientKey(), max)) {
-            is BondsAge.Created.Refused -> call.respondError(created.status, created.error, created.description)
+            is BondsAge.Created.Refused -> {
+                if (created.error == "busy" && forwarder?.overflow(call, ServerConfig.FEATURE_BONDS_AGE, text) == true) return@post
+                call.respondError(created.status, created.error, created.description)
+            }
             is BondsAge.Created.Ok -> {
                 val s = created.session
                 call.respondJson(buildJsonObject {

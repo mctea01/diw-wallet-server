@@ -127,13 +127,13 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_SUBORDINATES_FILE=
 # Validity of the statements this server signs. Default: 24.
 # DIW_FEDERATION_LIFETIME_HOURS=24
-# Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them, then the superiors. A feature also enabled here is answered as federation_forward_order says.
+# Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them (the least busy first), then the superiors. A feature also enabled here is answered as federation_forward_order says.
 # DIW_FEDERATION_FORWARD=
 # Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor.
 # DIW_FEDERATION_FORWARD_ANCHORS=
 # Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age.
 # DIW_FEDERATION_SHARE=
-# local: a feature enabled here is answered here, and members answer only what this server lacks or fails at. federation: Play Integrity and OPRF requests are shared among members first (a superior may assign one back, answered here without relaying), and answered here when no member answers. zkPassport and Bonds age sessions enabled here always stay here. Default: local.
+# local: a feature enabled here is answered here, and members answer only what this server lacks, fails at or has no room for. federation: Play Integrity and OPRF requests are shared among members first, the least busy one first (a superior may assign one back, answered here without relaying), and answered here when no member answers. zkPassport jobs and Bonds age sessions of a feature enabled here go to members only while this server is full. Default: local.
 # DIW_FEDERATION_FORWARD_ORDER=local
 
 # --- Project OPRF for zkPassport salted identifiers (features=oprf) ---
