@@ -93,6 +93,11 @@ object ConfigKeys {
             ConfigKey("federation_organization_name", null, "organization_name in the federation_entity metadata; defaults to verifier_name."),
             ConfigKey("federation_key_file", null, "PEM file of the federation entity key; defaults to data_dir/federation.pem."),
             ConfigKey("federation_key_pem", null, "The federation key PEM inline (a platform secret); wins over the file.", secret = true),
+            ConfigKey(
+                "federation_additional_key_file", null,
+                "PEM file of further federation keys, published beside the signing key but not signing: the next key before you replace the key, the previous one after.",
+            ),
+            ConfigKey("federation_additional_key_pem", null, "Those keys inline (a platform secret), beside the file's.", secret = true),
             ConfigKey("federation_subordinates_file", null, "JSON file of subordinate entities; makes this server an intermediate or Trust Anchor (fetch and list endpoints)."),
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
             ConfigKey(

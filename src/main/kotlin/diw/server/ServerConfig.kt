@@ -204,6 +204,8 @@ data class ServerConfig(
             "federation_organization_name" to (federation.organizationName ?: verifierName),
             "federation_key_file" to federation.keyFile?.path,
             "federation_key_pem" to secret(federation.keyPem),
+            "federation_additional_key_file" to federation.additionalKeyFile?.path,
+            "federation_additional_key_pem" to secret(federation.additionalKeyPem),
             "federation_subordinates_file" to federation.subordinatesFile?.path,
             "federation_lifetime_hours" to federation.lifetimeHours.toString(),
             "federation_forward" to federation.forward.sorted().joinToString(",").ifEmpty { null },
@@ -460,6 +462,8 @@ data class ServerConfig(
                 organizationName = str("federation_organization_name")?.filter { !it.isISOControl() }?.take(100),
                 keyFile = str("federation_key_file")?.let { File(it) },
                 keyPem = str("federation_key_pem")?.replace("\\n", "\n"),
+                additionalKeyFile = str("federation_additional_key_file")?.let { File(it) },
+                additionalKeyPem = str("federation_additional_key_pem")?.replace("\\n", "\n"),
                 subordinatesFile = str("federation_subordinates_file")?.let { File(it) },
                 lifetimeHours = int("federation_lifetime_hours", 24, 1..8760),
                 forward = list("federation_forward").toSet(),
@@ -582,6 +586,9 @@ data class FederationSettings(
     val organizationName: String? = null,
     val keyFile: File? = null,
     val keyPem: String? = null,
+    /** Further keys this entity publishes without signing with them, for replacing the key (DESIGN 4.1). */
+    val additionalKeyFile: File? = null,
+    val additionalKeyPem: String? = null,
     val subordinatesFile: File? = null,
     val lifetimeHours: Int = 24,
     /** Features answered through the superiors first (DESIGN 4.2); here only when none answers. */

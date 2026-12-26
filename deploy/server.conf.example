@@ -123,6 +123,10 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_KEY_FILE=
 # The federation key PEM inline (a platform secret); wins over the file. Secret.
 # DIW_FEDERATION_KEY_PEM=
+# PEM file of further federation keys, published beside the signing key but not signing: the next key before you replace the key, the previous one after.
+# DIW_FEDERATION_ADDITIONAL_KEY_FILE=
+# Those keys inline (a platform secret), beside the file's. Secret.
+# DIW_FEDERATION_ADDITIONAL_KEY_PEM=
 # JSON file of subordinate entities; makes this server an intermediate or Trust Anchor (fetch and list endpoints).
 # DIW_FEDERATION_SUBORDINATES_FILE=
 # Validity of the statements this server signs. Default: 24.

@@ -65,8 +65,18 @@
 1. 產生聯盟金鑰：自架主機在 `features` 加 `federation` 後會自動產生 `data_dir/federation.pem`；不保存磁碟的平台用 `keygen <檔案> <對外網址> federation` 產生，放進 `DIW_FEDERATION_KEY_PEM`。
 2. 設定 `DIW_FEDERATION_AUTHORITY_HINTS` 為上級（Trust Anchor 或 Intermediate）的 Entity Identifier；上級核發的 Trust Mark 放進 `DIW_FEDERATION_TRUST_MARKS`。
 3. 把 `diw-server federation-jwks` 印出的公鑰交給上級登錄。
-4. 自己當上級：準備 `federation_subordinates_file`（JSON：`{"subordinates":[{"entity_id":..., "jwks":{...}, "entity_types":[...]}]}`），每個下級可用 `diw-server federation-enroll <entity_id>` 讀取並檢查其 Entity Configuration，印出要加入的項目；加入前請和下級的業者比對金鑰指紋。檔案修改後不必重啟。
-5. 在錢包「信任錨點」頁的「OpenID Federation 信任錨點」加入 Trust Anchor 後，加入這台服務端時，錢包會解析信任鏈，確認聯盟登錄的根憑證指紋與網頁查驗端 DID 和服務端回報的相同，就不必逐字比對；不同時拒絕信任。
+4. 自己當上級：準備 `federation_subordinates_file`（JSON：`{"subordinates":[{"entity_id":..., "jwks":{...}, "entity_types":[...]}]}`），每個下級可用 `diw-server federation-enroll <entity_id>` 讀取並檢查其 Entity Configuration，印出要加入的項目；加入前請和下級的業者比對金鑰指紋。檔案修改後不必重啟。項目可加 `constraints` 限制下級（例如 `{"max_path_length":0,"allowed_entity_types":["diw_wallet_server","openid_credential_verifier"]}`）；`allowed_entity_types` 要含 `openid_credential_verifier`，否則錢包不會經聯盟信任下級的網頁查驗端。
+5. 在錢包「信任錨點」頁的「OpenID Federation 信任錨點」加入 Trust Anchor 後，加入這台服務端時，錢包會解析信任鏈，確認聯盟登錄的根憑證指紋與網頁查驗端 DID 和服務端回報的相同，就不必逐字比對；不同時拒絕信任。加入的服務端本身就是 Trust Anchor 時也一樣，以加入錨點時確認過的金鑰驗證。
+6. 同時啟用 `verifier` 時，網頁查驗端 `/verify` 的金鑰也經聯盟公布（實體類型 `openid_credential_verifier`），不需要另外設定：信任該 Trust Anchor 的錢包收到這台的請求時（X.509、DID、數位憑證皮夾格式與瀏覽器 Digital Credentials API 都適用），沿聯盟確認簽署請求的金鑰，並顯示聯盟中的名稱（`DIW_VERIFIER_NAME`）。頁面的「查驗端識別」另有 `openid_federation`，直接以聯盟身分出示，只有支援 OpenID Federation 且信任該錨點的錢包能接受，所以不是預設。`DIW_FEDERATION_ENTITY_ID` 要和 `DIW_PUBLIC_URL` 相同（預設就是），錢包才找得到。
+
+更換聯盟金鑰（不必讓錢包重新加入）：
+
+1. `diw-server keygen <新檔案> <對外網址> federation` 產生新金鑰，`DIW_FEDERATION_ADDITIONAL_KEY_FILE` 指向新檔案（不保存磁碟的平台把內容放進 `DIW_FEDERATION_ADDITIONAL_KEY_PEM`），重新啟動。這時仍以舊金鑰簽署，但兩把都公布。
+2. 這台有上級時，請上級重新執行 `federation-enroll`，以印出的兩把金鑰取代下級檔案中的 `jwks`。
+3. 等錢包取得新金鑰。這台是 Trust Anchor 時，錢包每次沿聯盟確認就會讀到新金鑰，因為由已確認的舊金鑰簽署，會自動採用；這段期間沒有用到聯盟的錢包之後要重新加入錨點，所以建議保留數週。這台只是下級時，等上級聲明的效期（預設 24 小時）過去即可。
+4. 對調：新金鑰改放 `DIW_FEDERATION_KEY_FILE`（或 `_PEM`），舊金鑰改放 `DIW_FEDERATION_ADDITIONAL_KEY_FILE`（或 `_PEM`，只放公鑰即可），重新啟動。再等一段效期後移除舊金鑰，並請上級更新登錄。
+
+金鑰外洩時不要用這個流程：直接換成新金鑰，請上級更新登錄；若是 Trust Anchor 的金鑰，請使用者移除錨點後以新指紋重新加入。
 
 聯盟只決定錢包信不信任某台服務端，與 Play Integrity、OPRF 等功能誰能使用無關（見第 6 節）。
 
@@ -107,7 +117,7 @@
 5. 輕量主機（原本的 `server.conf`）：`DIW_FEATURES` 加 `federation`，設 `DIW_FEDERATION_AUTHORITY_HINTS=https://diw.example.org`，重新啟動。
 6. 登錄下級：在 VPS 上執行 `DIW_CONFIG=/etc/diw-server/anchor.conf /opt/diw-server/bin/diw-server federation-enroll https://lite.example.org`，確認印出的指紋與 `diw-server federation-jwks`（輕量主機的設定）的金鑰相同，把輸出的項目加進 `subordinates.json` 的陣列。不必重新啟動。
 7. 錢包：在「OpenID Federation 信任錨點」加入 `https://diw.example.org`，與 `diw-server federation-enroll https://diw.example.org` 印出的指紋比對後加入。之後加入輕量主機時，錢包會沿聯盟確認，不必逐字比對根憑證指紋。
-8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失或更換時，每個錢包都要重新加入 Trust Anchor。
+8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失時，每個錢包都要重新加入 Trust Anchor；要更換金鑰時照第 5 節的步驟，錢包會自動採用新金鑰。
 
 另一種做法是 VPS 一直當 `diw.example.org`：把輕量主機的設定直接改成這個網址並加上 `DIW_FEDERATION_SUBORDINATES_FILE`，同一個執行個體就是 Trust Anchor，不必另開 `diw-anchor`；全功能服務改當下級，替 VPS 做跑不動的運算（見 5.2）。
 

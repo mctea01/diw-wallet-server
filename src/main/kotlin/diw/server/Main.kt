@@ -4,6 +4,7 @@ import diw.wallet.core.did.DidResolver
 import diw.wallet.core.document.sign.MobileMoicaCredentials
 import diw.wallet.core.env.EnvironmentPolicy
 import diw.wallet.core.env.TrustEnvironment
+import diw.wallet.core.federation.FederationResolver
 import diw.wallet.core.status.W3cStatusChecker
 import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.profile.twdiw.TwdiwTrustList
@@ -192,7 +193,9 @@ class Server(
 
     /** This server as an OpenID Federation entity (and superior, with a subordinates file). */
     val federation: Federation? = if (ServerConfig.FEATURE_FEDERATION !in config.features) null else
-        runBlocking { Federation.loadKey(config).let { Federation(config, it, Federation.jwk(it.publicKey), { serverMetadata() }) } }
+        runBlocking {
+            Federation.loadKey(config).let { Federation(config, it, Federation.jwk(it.publicKey), { serverMetadata() }, Federation.loadAdditionalKeys(config)) }
+        }
 
     /** The project OPRF (zkPassport salted identifiers); the key comes from a platform secret. */
     val oprf: OprfHost? = if (ServerConfig.FEATURE_OPRF !in config.features) null else
@@ -375,7 +378,8 @@ class Server(
             if (config.signingGenerate || file.isFile) SigningIdentity.load(file, config.publicUrl, generate = true) else SigningIdentity.create(config.publicUrl)
         }
         StandardVerifier(config.publicUrl, config.verifier, x509, identity,
-            VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf))
+            VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf),
+            federation?.let { runBlocking { FederatedClient.of(it.entityId, config.verifierName, identity, x509) } })
     }
 
     /**
@@ -407,15 +411,16 @@ class Server(
     )
 
     /**
-     * The `diw_wallet_server` metadata: what a wallet otherwise reads from /info and confirms by hand, signed into the
-     * federation so a trusted Trust Anchor vouches for the signing root and the web verifier DID.
-     */
-    /**
      * The root a wallet trusts for this server after the user compares its SHA-256: the zkTLS signing root, or without
      * zktls the root of the standard web verifier's certificate, so the requests either one signs are trusted.
      */
     val trustRoot: SigningIdentity? get() = signing ?: standardVerifier?.x509
 
+    /**
+     * This server's entity types in the federation: `diw_wallet_server`, what a wallet otherwise reads from /info and
+     * confirms by hand, so a trusted Trust Anchor vouches for the signing root and the web verifier DID; and
+     * `openid_credential_verifier` for the web verifier, whose keys the anchor vouches for in presentation requests.
+     */
     fun serverMetadata(): JsonObject = buildJsonObject {
         put(Federation.SERVER_TYPE, buildJsonObject {
             put("public_url", config.publicUrl)
@@ -426,6 +431,7 @@ class Server(
             // What this server answers for other members (DESIGN 4.2); superiors route requests by it.
             if (config.federation.share.isNotEmpty()) putJsonArray("shared_features") { config.federation.share.sorted().forEach { add(JsonPrimitive(it)) } }
         })
+        standardVerifier?.federated?.let { put(FederationResolver.VERIFIER, it.metadata) }
     }
 
     /**
@@ -714,14 +720,14 @@ private fun command(args: Array<String>): Boolean {
         "federation-jwks" -> {
             val config = loadConfig()
             if (!config.dataDir.isDirectory && !config.dataDir.mkdirs()) fail("cannot create data directory ${config.dataDir}")
-            val jwk = runBlocking { Federation.jwk(Federation.loadKey(config).publicKey) }
-            println(buildJsonObject { put("keys", kotlinx.serialization.json.JsonArray(listOf(jwk))) })
+            val keys = runBlocking { Federation.published(Federation.jwk(Federation.loadKey(config).publicKey), Federation.loadAdditionalKeys(config)) }
+            println(buildJsonObject { put("keys", kotlinx.serialization.json.JsonArray(keys)) })
         }
         "federation-enroll" -> {
             val id = args.getOrNull(1)?.trimEnd('/') ?: fail(USAGE)
             val http = HttpClient(Java)
             try {
-                val ec = runBlocking { diw.wallet.core.federation.FederationResolver(http, { emptyList() }).configuration(id) }
+                val ec = runBlocking { FederationResolver(http, { emptyList() }).configuration(id) }
                 ec.checkTime(kotlin.time.Clock.System.now().epochSeconds, 120)
                 System.err.println("Entity Configuration of $id verified with its own keys; compare these thumbprints with its operator:")
                 ec.jwks.forEach { System.err.println("  " + diw.wallet.core.jose.jwkThumbprint(it)) }

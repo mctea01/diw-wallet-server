@@ -52,12 +52,14 @@ class Federation(
     /** [key]'s public JWK with its thumbprint as kid ([jwk]). */
     val publicJwk: JsonObject,
     /** The metadata of this server's own entity types, beside federation_entity. */
-    private val serverMetadata: () -> JsonObject,
+    private val serverMetadata: suspend () -> JsonObject,
+    /** Further keys of this entity, published but not signing: the next key before a rollover, the previous one after. */
+    additionalKeys: List<JsonObject> = emptyList(),
     private val clock: Clock = Clock.System,
 ) {
     val entityId: String = config.federationEntityId
     val kid: String = publicJwk["kid"]!!.jsonPrimitive.content
-    val jwks: JsonObject = buildJsonObject { put("keys", JsonArray(listOf(publicJwk))) }
+    val jwks: JsonObject = buildJsonObject { put("keys", JsonArray(published(publicJwk, additionalKeys))) }
     private val lifetime = config.federation.lifetimeHours.hours
     private val fetchEndpoint = config.publicUrl + FETCH_PATH
     private val listEndpoint = config.publicUrl + LIST_PATH
@@ -74,6 +76,10 @@ class Federation(
         loaded = stamp to list
         return list
     }
+
+    /** Subordinates of any of [types] (all of them without a type); one that names no types is always listed. */
+    fun list(types: List<String>): List<String> =
+        subordinates().filter { s -> types.isEmpty() || s.entityTypes.isEmpty() || types.any { it in s.entityTypes } }.map { it.entityId }
 
     val isSuperior: Boolean get() = subordinatesFile != null
 
@@ -146,6 +152,11 @@ class Federation(
         const val STATEMENT_TYPE = "entity-statement+jwt"
         /** The entity type naming this server's signing root, web verifier DID and features. */
         const val SERVER_TYPE = "diw_wallet_server"
+        /** The list endpoint's optional filters (section 8.2.1) this server has no data for: it issues no Trust Marks and does not know which subordinates are intermediates. */
+        val UNSUPPORTED_FILTERS = listOf("trust_marked", "trust_mark_type", "intermediate")
+
+        /** [signing] and then [additional], each key once. */
+        fun published(signing: JsonObject, additional: List<JsonObject>): List<JsonObject> = (listOf(signing) + additional).distinctBy { it["kid"] }
 
         suspend fun jwk(key: EcPublicKey): JsonObject {
             val base = publicJwk(key.toJwk())
@@ -170,6 +181,23 @@ class Federation(
             if (file.isFile) return parseKey(file.readText())
             require(config.signingGenerate) { "Federation key not found: ${file.path} (run diw-server keygen ${file.path} ${config.publicUrl} federation)" }
             return Crypto.createEcPrivateKey(EcCurve.P256).also { writePrivateFile(file, pem(it)) }
+        }
+
+        /** The public keys of federation_additional_key_pem and federation_additional_key_file; private keys there are not read. */
+        suspend fun loadAdditionalKeys(config: ServerConfig): List<JsonObject> {
+            val texts = listOfNotNull(
+                config.federation.additionalKeyPem?.let { "federation_additional_key_pem" to it },
+                config.federation.additionalKeyFile?.let { file ->
+                    require(file.isFile) { "federation_additional_key_file not found: ${file.path}" }
+                    "federation_additional_key_file" to file.readText()
+                },
+            )
+            return texts.flatMap { (setting, text) ->
+                val keys = PUBLIC.findAll(text).map { EcPublicKey.fromPem(it.value) }.toList()
+                require(keys.isNotEmpty()) { "$setting has no public key" }
+                require(keys.all { it.curve == EcCurve.P256 }) { "$setting must hold P-256 keys" }
+                keys.map { jwk(it) }
+            }
         }
 
         suspend fun createKey(): EcPrivateKey = Crypto.createEcPrivateKey(EcCurve.P256)
@@ -233,8 +261,10 @@ fun Route.federationRoutes(federation: Federation) {
     }
     get(Federation.LIST_PATH) {
         if (!federation.isSuperior) return@get call.respondError(HttpStatusCode.NotFound, "not_found", "This entity has no subordinates")
-        val type = call.request.queryParameters["entity_type"]
-        val ids = federation.subordinates().filter { type == null || it.entityTypes.isEmpty() || type in it.entityTypes }.map { it.entityId }
+        Federation.UNSUPPORTED_FILTERS.firstOrNull { it in call.request.queryParameters }?.let {
+            return@get call.respondError(HttpStatusCode.BadRequest, "unsupported_parameter", "$it is not supported")
+        }
+        val ids = federation.list(call.request.queryParameters.getAll("entity_type").orEmpty())
         call.respondText(JsonArray(ids.map { JsonPrimitive(it) as JsonElement }).toString(), ContentType.Application.Json)
     }
 }

@@ -59,6 +59,7 @@
   "prefix_san": "x509_san_dns(도메인 인증서)",
   "prefix_hash": "x509_hash(인증서 해시)",
   "prefix_did": "decentralized_identifier(DID)",
+  "prefix_federation": "openid_federation(연합)",
   "encrypt": "응답 암호화(direct_post.jwt)",
   "purpose": "검증 목적",
   "purpose_default": "신원 확인",

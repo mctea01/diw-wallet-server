@@ -114,7 +114,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | 方法 | 路徑 | 說明 |
 |---|---|---|
 | GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、依語言的標示、分組、預設勾選、每張憑證都有的欄位） |
-| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
+| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`，啟用 `federation` 時另有 `openid_federation`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
 | GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
 | POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
 | POST | `/api/vp/sessions/{id}/dcapi?token=` | 頁面轉交數位憑證 API 的回應（`{"protocol","data"}`），回傳結果 |
@@ -311,9 +311,11 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 ### 4.1 信任聯盟（`federation`）
 
 - 依 OpenID Federation 1.0：`/.well-known/openid-federation` 回應以聯盟金鑰（P-256，ES256）簽署的 Entity Configuration（`typ` 為 `entity-statement+jwt`），效期 `federation_lifetime_hours`（預設 24 小時）。
-- 中繼資料：`federation_entity`（`organization_name`、`homepage_uri`，當上級時加 `federation_fetch_endpoint` 與 `federation_list_endpoint`）與自訂實體類型 `diw_wallet_server`（`signing_root_sha256`、`verifier_did`、`features`、`settings_sha256`）。`authority_hints` 與 `trust_marks` 由設定提供。
+- 中繼資料：`federation_entity`（`organization_name`、`homepage_uri`，當上級時加 `federation_fetch_endpoint` 與 `federation_list_endpoint`）與自訂實體類型 `diw_wallet_server`（`signing_root_sha256`、`verifier_did`、`features`、`settings_sha256`）；啟用 `verifier` 時另有標準的 `openid_credential_verifier`（`client_name`、`vp_formats_supported`、`jwks`：查驗端 DID 金鑰、X.509 葉憑證金鑰與加密金鑰）。`authority_hints` 與 `trust_marks` 由設定提供。
 - 聯盟金鑰與簽章金鑰分開：`federation_key_pem`、`federation_key_file`（預設 `data_dir/federation.pem`），或依 `signing_generate` 自動產生；`diw-server federation-jwks` 印出公鑰交給上級。
-- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依 `entity_type` 過濾）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
+- 更換金鑰（規格 11.2）：`federation_additional_key_file`／`_pem` 的金鑰與簽章金鑰一起公布在 `jwks`，但不簽章；只讀公鑰。先公布新金鑰、再對調、最後移除舊金鑰，步驟見 [configuration.md](configuration.md) 第 5 節。錢包只採用由已確認的金鑰簽署的 Entity Configuration 所列的金鑰。
+- 網頁查驗端的信任：錢包收到 X.509 或 DID 請求而其他信任來源都不認得時，解析回應網址（Digital Credentials API 為頁面來源）所屬實體的 `openid_credential_verifier`，請求由其中一把金鑰簽署才採用聯盟的信任與名稱；憑證自稱的組織名稱不採用。以 `openid_federation:<entity id>` 出示時，OpenID4VP 1.0 第 5.9.3 節規定忽略 `client_metadata`，回應要加密給聯盟中繼資料的金鑰，所以這種識別共用一把每次啟動產生的加密金鑰；其他識別照舊每個工作階段一把。
+- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依一個或多個 `entity_type` 過濾；`trust_marked`、`trust_mark_type`、`intermediate` 沒有資料可判斷，依規格回 400 `unsupported_parameter`）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
 - 錢包端的解析沿用 `core` 的 `FederationResolver`（與 OpenID4VP 的 `openid_federation:` 查驗方相同）；測試以兩台服務端（下級與 Trust Anchor）互相解析。
 - `diw_wallet_server` 另有 `shared_features`：這台服務端替聯盟成員回應的功能（`federation_share`）。
 

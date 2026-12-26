@@ -7,6 +7,7 @@ import diw.wallet.core.document.derived.DerivedCredentials
 import diw.wallet.core.profile.bonds.DerivedRule
 import diw.wallet.core.profile.bonds.HolderDerivedType
 import diw.wallet.core.profile.bonds.HolderDerivedTypes
+import diw.wallet.core.jose.jwkThumbprint
 import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.status.RiskLevel
 import diw.wallet.core.util.DiwJson
@@ -41,6 +42,7 @@ import org.multipaz.crypto.Algorithm
 import org.multipaz.crypto.AsymmetricKey
 import org.multipaz.crypto.Crypto
 import org.multipaz.crypto.EcCurve
+import org.multipaz.crypto.EcPrivateKey
 import org.multipaz.util.toBase64
 import org.multipaz.util.toBase64Url
 import java.net.URI
@@ -67,6 +69,34 @@ class KeyJwsSigner(private val key: AsymmetricKey, override val clientId: String
             chain.filterIndexed { i, c -> i == 0 || !TrustRegistry.isRoot(c) }
     }
     override suspend fun sign(input: ByteArray): ByteArray = key.sign(input).toCoseEncoded()
+}
+
+/**
+ * The web verifier as an OpenID Federation entity: its `openid_credential_verifier` [metadata], which a Trust Chain
+ * vouches for. The metadata lists every key the web verifier signs requests with, so a wallet can also trust its X.509
+ * and DID requests through the federation. A client named `openid_federation:<entity id>` is encrypted to the key the
+ * metadata names (OpenID4VP 1.0 section 5.9.3 ignores client_metadata there), so that one key serves every session of
+ * this process; the other clients keep a new key for each session.
+ */
+class FederatedClient private constructor(val clientId: String, val metadata: JsonObject, val encryptionKey: EcPrivateKey, private val key: EcPrivateKey, private val kid: String) {
+    fun signer(): JwsSigner = KeyJwsSigner(AsymmetricKey.AnonymousExplicit(key, Algorithm.ES256), clientId, mapOf("kid" to JsonPrimitive(kid)))
+
+    companion object {
+        const val PREFIX = "openid_federation"
+
+        suspend fun of(entityId: String, name: String, did: TwdiwVerifier.Identity, x509: SigningIdentity): FederatedClient {
+            val signing = Federation.jwk(did.key.publicKey)
+            val certified = Federation.jwk(x509.chain.first().ecPublicKey)
+            val encryption = Crypto.createEcPrivateKey(EcCurve.P256)
+            val encryptionJwk = RequestObjectBuilder.encryptionJwk(encryption, jwkThumbprint(encryption.publicKey.toJwk()))
+            val base = RequestObjectBuilder.metadata(StandardAsk.FORMATS, encryptionJwk)
+            val metadata = JsonObject(
+                mapOf("client_name" to JsonPrimitive(name), "response_types" to JsonArray(listOf(JsonPrimitive("vp_token")))) + base +
+                    ("jwks" to buildJsonObject { put("keys", JsonArray(listOf(signing, certified).distinctBy { it["kid"] } + encryptionJwk)) }),
+            )
+            return FederatedClient("$PREFIX:$entityId", metadata, encryption, did.key, signing.str("kid")!!)
+        }
+    }
 }
 
 /** A wallet a page can open directly: what it is called and the link that opens it. */
@@ -315,7 +345,7 @@ data class StandardAsk(
     val purpose: String,
     val policy: VerificationPolicy,
     val risk: RiskLevel,
-    /** x509_san_dns, x509_hash or decentralized_identifier. */
+    /** x509_san_dns, x509_hash, decentralized_identifier or (in a federation) openid_federation. */
     val clientIdPrefix: String,
     /** direct_post.jwt (encrypted) or direct_post. */
     val responseMode: String,
@@ -328,12 +358,12 @@ data class StandardAsk(
 
     companion object {
         val FORMATS = setOf("mso_mdoc", "dc+sd-jwt", "vc+sd-jwt") + PresentationVerifier.JWT_VC_FORMATS + PresentationVerifier.LDP_FORMATS
-        val PREFIXES = listOf("x509_san_dns", "x509_hash", "decentralized_identifier")
+        val PREFIXES = listOf("x509_san_dns", "x509_hash", "decentralized_identifier", FederatedClient.PREFIX)
         private val ID = Regex("^[A-Za-z0-9_-]{1,40}$")
         const val MAX_QUERIES = 8
 
         /** The ask in a session request, or a message saying what is wrong. */
-        fun parse(body: JsonObject, language: String = VerifierText.DEFAULT): Result<StandardAsk> = runCatching {
+        fun parse(body: JsonObject, language: String = VerifierText.DEFAULT, prefixes: List<String> = PREFIXES): Result<StandardAsk> = runCatching {
             val dcql = body["dcql"] as? JsonObject ?: throw IllegalArgumentException("dcql is a DCQL query object")
             val credentials = (dcql["credentials"] as? JsonArray)?.map { it as? JsonObject ?: throw IllegalArgumentException("Each credential query is an object") }
                 ?: throw IllegalArgumentException("dcql.credentials is required")
@@ -354,7 +384,7 @@ data class StandardAsk(
             val accepted = (body["accept"] as? JsonArray)?.mapNotNull { e -> AssuranceLevel.entries.firstOrNull { it.name == (e as? JsonPrimitive)?.content } }?.toSet()
                 ?.also { require(it.isNotEmpty()) { "Accept at least one assurance level" } } ?: VerificationPolicy.DEFAULT
             val risk = RiskLevel.entries.firstOrNull { it.name == body.str("risk") } ?: RiskLevel.MEDIUM
-            val prefix = body.str("clientIdPrefix")?.takeIf { it in PREFIXES } ?: PREFIXES.first()
+            val prefix = body.str("clientIdPrefix")?.takeIf { it in prefixes } ?: prefixes.first()
             val mode = if (body.str("responseMode") == "direct_post") "direct_post" else "direct_post.jwt"
             val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
             StandardAsk(dcql, clean(body.str("title"), 60) ?: VerifierText.text(language, "title_default"),
@@ -392,7 +422,7 @@ data class StandardAsk(
  * The standard web verifier (docs/DESIGN.md 3.6): OpenID4VP 1.0 with DCQL for every format the wallet holds (mdoc,
  * SD-JWT VC, W3C VC as JWT and Data Integrity), by a request_uri link or QR code, and the W3C Digital Credentials API
  * (OpenID4VP signed and unsigned, ISO/IEC 18013-7 Annex C). Requests are signed with the server's verifier
- * certificate ([x509], x509_san_dns or x509_hash) or the verifier DID ([did]); responses are checked by core's
+ * certificate ([x509], x509_san_dns or x509_hash) or the verifier DID ([did]), also as [federated]; responses are checked by core's
  * [PresentationVerifier] and judged with the page's [VerificationPolicy]. Sessions and results live in memory only.
  */
 class StandardVerifier(
@@ -401,7 +431,12 @@ class StandardVerifier(
     val x509: SigningIdentity,
     private val did: TwdiwVerifier.Identity,
     private val verifier: PresentationVerifier,
+    /** The openid_federation client; null outside a federation. */
+    val federated: FederatedClient? = null,
 ) {
+    /** The client identifiers this server can present a request as, the default first. */
+    val prefixes: List<String> = StandardAsk.PREFIXES.filter { it != FederatedClient.PREFIX || federated != null }
+
     class Session(
         val id: String,
         val token: String,
@@ -449,6 +484,7 @@ class StandardVerifier(
     fun signer(prefix: String): JwsSigner = when (prefix) {
         "decentralized_identifier" -> DidJwsSigner(AsymmetricKey.AnonymousExplicit(did.key, Algorithm.ES256), did.did, DidKeys.verificationMethod(did.did))
         "x509_hash" -> KeyJwsSigner(x509.key, x509HashClientId, x5c())
+        FederatedClient.PREFIX -> requireNotNull(federated) { "openid_federation needs the federation feature" }.signer()
         else -> KeyJwsSigner(x509.key, "x509_san_dns:$host", x5c())
     }
 
@@ -481,14 +517,15 @@ class StandardVerifier(
     private suspend fun build(ask: StandardAsk, address: String, dcApi: Boolean, now: Instant): Session {
         val id = token(16)
         val signer = signer(ask.clientIdPrefix)
+        val federationKey = federated?.encryptionKey?.takeIf { ask.clientIdPrefix == FederatedClient.PREFIX }
         val session = if (dcApi) {
             // The Digital Credentials API requests carry no bonds_rule: a Bonds question goes by link or QR code.
             require(ask.bondsRule == null) { "a Bonds question goes by QR code or link, not through the Digital Credentials API" }
-            val request = DcApiRequests.build(DcApiRequests.PROTOCOLS, ask.dcql, origin, signer, x509.key)
+            val request = DcApiRequests.build(DcApiRequests.PROTOCOLS, ask.dcql, origin, signer, x509.key, federationKey)
             Session(id, token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address, true, request.session, null, request.requests, emptyList())
         } else {
             val responseUri = "$publicUrl/api/vp/response/$id"
-            val encKey = if (ask.responseMode == "direct_post.jwt") Crypto.createEcPrivateKey(EcCurve.P256) else null
+            val encKey = if (ask.responseMode == "direct_post.jwt") federationKey ?: Crypto.createEcPrivateKey(EcCurve.P256) else null
             val nonce = token(32)
             val state = token(16)
             val spec = VerifierRequestSpec(
