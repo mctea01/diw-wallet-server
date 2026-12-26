@@ -87,9 +87,7 @@ class ZkPassportHost(
     fun submit(request: JsonObject, scope: CoroutineScope): Submitted {
         val (chip, job) = parse(request) ?: return Submitted.Invalid
         val id = synchronized(jobs) {
-            prune()
-            val waiting = jobs.values.count { it.finished == null }
-            if (waiting > queue || jobs.size - waiting >= MAX_UNREAD) return Submitted.Busy
+            if (load().full) return Submitted.Busy
             val id = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
             jobs[id] = Entry(chip, job, clock())
             id
@@ -130,6 +128,13 @@ class ZkPassportHost(
         entry.chip = null
         entry.state = state
         entry.finished = clock()
+    }
+
+    /** Jobs proving or waiting, of the one that proves and [queue] that wait; full while [MAX_UNREAD] outcomes are unread. */
+    fun load(): FeatureLoad = synchronized(jobs) {
+        prune()
+        val waiting = jobs.values.count { it.finished == null }
+        FeatureLoad(if (jobs.size - waiting >= MAX_UNREAD) queue + 1 else waiting, queue + 1)
     }
 
     /** The job's state; a finished job is dropped once its outcome is read. Null for an unknown id. */
@@ -291,7 +296,11 @@ private class Caller(val seal: ZkPassportPairing.Seal?) {
     fun out(body: JsonObject): JsonObject = seal?.seal(body) ?: body
 }
 
-fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, pairing: ZkPassportPairing?, scope: CoroutineScope) {
+fun Route.zkPassportRoutes(
+    host: ZkPassportHost, tokenHashes: List<ByteArray>, pairing: ZkPassportPairing?, scope: CoroutineScope,
+    /** Other members that take a job while this prover is full. */
+    forwarder: FederationForwarder? = null,
+) {
     suspend fun ApplicationCall.caller(): Caller? {
         val header = request.header("Authorization")
         // A federation member's signed request, checked before the route (DESIGN 4.2), is the owner's.
@@ -307,8 +316,8 @@ fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, p
         respondError(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no UltraHonk prover")
         return true
     }
-    suspend fun ApplicationCall.body(): JsonObject? =
-        receiveLimited(ZkPassportHost.MAX_BODY)?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
+    fun json(text: String?): JsonObject? = text?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
+    suspend fun ApplicationCall.text(): String? = receiveLimited(ZkPassportHost.MAX_BODY)
 
     if (pairing != null) {
         post("/zkpassport/v1/pair") {
@@ -316,7 +325,7 @@ fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, p
                 call.respondError(HttpStatusCode.Forbidden, "forbidden", "Pairing is only open to private networks")
                 return@post
             }
-            val o = call.body()
+            val o = json(call.text())
             val nonce = ZkPassportPairing.decode((o?.get("nonce") as? JsonPrimitive)?.contentOrNull)
             val mac = ZkPassportPairing.decode((o?.get("mac") as? JsonPrimitive)?.contentOrNull)
             if (nonce == null || mac == null) {
@@ -341,7 +350,8 @@ fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, p
     post("/zkpassport/v1/jobs") {
         val caller = call.caller() ?: return@post
         if (call.unavailable()) return@post
-        val o = call.body()?.let(caller::open)
+        val text = call.text()
+        val o = json(text)?.let(caller::open)
         if (o == null) {
             call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
             return@post
@@ -349,7 +359,10 @@ fun Route.zkPassportRoutes(host: ZkPassportHost, tokenHashes: List<ByteArray>, p
         when (val r = host.submit(o, scope)) {
             is ZkPassportHost.Submitted.Ok -> call.respondJson(caller.out(buildJsonObject { put("id", r.id) }), HttpStatusCode.Accepted)
             ZkPassportHost.Submitted.Invalid -> call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-            ZkPassportHost.Submitted.Busy -> call.respondError(HttpStatusCode.TooManyRequests, "busy", "Too many jobs waiting")
+            ZkPassportHost.Submitted.Busy -> {
+                if (caller.seal == null && forwarder?.overflow(call, ServerConfig.FEATURE_ZKPASSPORT, text!!) == true) return@post
+                call.respondError(HttpStatusCode.TooManyRequests, "busy", "Too many jobs waiting")
+            }
         }
     }
     get("/zkpassport/v1/jobs/{id}") {

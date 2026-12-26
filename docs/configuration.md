@@ -129,11 +129,12 @@
 - Cloud Run 縮到 0 時，第一次請求要等它啟動；`maxScale` 維持 1，工作與工作階段才會留在同一個執行個體。
 - VPS 的 `/info` 會列出 `zkpassport`、`bonds-age`，錢包不必改設定。Bonds 年齡查驗的 `responseUrl` 是 Cloud Run 的網址，持有人的手機直接送到那裡。
 
-Play Integrity 與 OPRF 也可以這樣轉，另外還有：
+Play Integrity 與 OPRF 也可以這樣轉。另外還有：
 
+- 依負載分配：同一個功能有兩個以上的下級分享時（例如兩台 zkPassport 證明器），新的請求交給最空的一台，滿載就換下一台，不必設定。各台的上限就是它自己的 `DIW_ZKPASSPORT_QUEUE`、`DIW_BONDS_AGE_MAX_SESSIONS`、`DIW_PLAY_INTEGRITY_TOTAL`、`DIW_OPRF_TOTAL`，效能較好的一台可以設大一點。全部滿載時錢包收到「忙碌」，同一個錢包超過每位址上限時不會換台。負載只有聯盟成員看得到，服務端的 log（`diw.server.federation`）記錄每次分給誰。還沒升級的成員不回報負載，排在有回報且有空的成員之後，仍可一起使用。
 - 替代錨點：`DIW_FEDERATION_FORWARD_ANCHORS=https://diw.example.org,https://backup.example.org` 依序嘗試，前一個連不上就換下一個；每個錨點都要把這台服務端登錄為下級。
-- 順序 `DIW_FEDERATION_FORWARD_ORDER`：`local`（預設）時本機有的功能直接在本機回應，本機沒有或失敗才交給聯盟；`federation` 時 Play Integrity 與 OPRF 先交給聯盟分配，錨點把請求輪流分給自己、提出請求的成員與分享該功能的下級。輪到提出請求的成員時，錨點只回一個簽章過的「自行處理」指派，成員直接在本機回應，結果不經過錨點。錨點自己也可以設 `federation`，把請求分給下級分擔。
-- 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有成員都沒回應就由它自己回應，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。zkPassport 與 Bonds 年齡查驗沒有這個退路。
+- 順序 `DIW_FEDERATION_FORWARD_ORDER`：`local`（預設）時本機有的功能直接在本機回應，本機沒有、失敗或滿載才交給聯盟；`federation` 時 Play Integrity 與 OPRF 先交給聯盟分配，錨點依負載把請求分給自己、提出請求的成員與分享該功能的下級。輪到提出請求的成員時，錨點只回一個簽章過的「自行處理」指派，成員直接在本機回應，結果不經過錨點。錨點自己也可以設 `federation`，把請求分給下級分擔。
+- 暫時自行回應：成員自己也設定了同一個功能（同一組金鑰）時，所有成員都沒回應就由它自己回應，回應帶 `DIW-Federation-Fallback: local`；沒有設定時回 503。OPRF 要放同一把 `DIW_OPRF_KEY`，否則加鹽識別碼會和其他成員不同。zkPassport 與 Bonds 年齡查驗在本機有啟用時本來就先在本機處理，本機滿載才把新工作交給聯盟。
 - 回應簽章：成員之間的每個回應都以聯盟金鑰簽署（標頭 `DIW-Federation-Response`）；錨點轉交下級的結果時，附上下級的原始簽章與錨點對該下級的 Subordinate Statement，錢包設定的服務端驗過後再以自己的金鑰簽給錢包。簽章不對的回應會被略過，換下一個成員。
 - 聯盟總能力：錢包設定的服務端 `/info` 的 `federation.capabilities` 列出本機功能、錢包經這台可用的功能、每個成員提供的功能與合計；`GET /federation/v1/capabilities` 是成員之間查詢用的公開端點。
 

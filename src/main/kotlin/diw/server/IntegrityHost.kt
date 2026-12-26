@@ -27,27 +27,8 @@ import kotlin.time.Instant
 /** Tokens decoded per client address in each [window], and in all per window. */
 data class IntegrityLimits(val perAddress: Int = 20, val total: Int = 2000, val window: Duration = 1.hours)
 
-/** Hourly Play Integrity allowances: [IntegrityLimits.perAddress] for each client and [IntegrityLimits.total] in all. */
-class IntegrityAllowance(private val limits: IntegrityLimits, private val clock: () -> Instant = { Clock.System.now() }) {
-    private val counts = HashMap<String, Int>()
-    private var total = 0
-    private var windowStart = clock()
-
-    /** Takes one decoding from [address]'s allowance; false when it or the server's is used up. */
-    fun admit(address: String): Boolean = synchronized(counts) {
-        val now = clock()
-        if (now - windowStart >= limits.window) {
-            counts.clear()
-            total = 0
-            windowStart = now
-        }
-        val n = counts[address] ?: 0
-        if (n >= limits.perAddress || total >= limits.total) return false
-        counts[address] = n + 1
-        total++
-        true
-    }
-}
+/** The allowance [IntegrityLimits] describe. */
+internal fun IntegrityLimits.allowance(clock: () -> Instant = { Clock.System.now() }) = WindowAllowance(perAddress, total, window, clock)
 
 /**
  * Play Integrity for zkPassport's Android FaceMatch circuits (wallet docs/design/zkpassport.md 5.5). The Cloud project
@@ -72,10 +53,13 @@ class IntegrityHost(
     /** The key's hash for verifiers (the circuits' integrity key hash); null when the native library cannot tell it. */
     val keyHash: String? = runCatching { keyHash(Base64.getEncoder().encodeToString(point)) }.getOrNull()
 
-    private val allowance = IntegrityAllowance(limits, clock)
+    private val allowance = limits.allowance(clock)
 
-    /** Takes one decoding from [address]'s allowance; false when it or the server's is used up. */
-    fun admit(address: String): Boolean = allowance.admit(address)
+    /** Takes one decoding from [address]'s allowance. */
+    fun admit(address: String): Admission = allowance.admit(address)
+
+    /** Tokens decoded in this window, of those the server allows. */
+    fun load(): FeatureLoad = allowance.load()
 
     /** `{cloud_project, package_name}` for the wallet's classic request. */
     fun config(): JsonObject = buildJsonObject {
