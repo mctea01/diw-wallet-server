@@ -1,6 +1,6 @@
 # DIW 正式服務端設計（diw-wallet-server）
 
-性質：設計規格。這份文件寫介面、約定與理由，不記錄進度；各功能做到哪裡、哪些待驗收見 [STATUS.md](STATUS.md)。表中的 zkPDF 證明器（S4）只有設計，沒有實作。
+性質：設計規格。這份文件寫介面、約定與理由，不記錄進度；各功能做到哪裡、哪些待驗收見 [STATUS.md](STATUS.md)。
 
 ## 1. 目的與範圍
 
@@ -13,7 +13,7 @@
 |---|---|---|---|
 | 中繼 | v1 | `/zktls/relay/{room}`，兩端各連一次後轉送二進位訊框；只看得到 Noise 密文，不參與信任，不儲存 | 可 |
 | zkTLS 查驗主機與 notary | v1 | `/zktls/profiles`、`/zktls/sessions`；以 TLSNotary proxy 模式查驗持有人的網頁證明，並簽發網頁證明回執（持有人主動產生時使用） | 一次查驗一個；測試 JVM（主機與持有人同程序）峰值約 345 MB，cgroup 實測未做 |
-| zkPDF 證明器 | v2 | p4-zkp.md 第 8 節「送到自架主機產生」；主機會看到整份文件 | 不可，需數 GB 記憶體 |
+| 自己的 zkPDF 證明器 | v1（可選） | `/v1/zkpdf/jobs`，錢包 p4-zkp.md 第 8 節「送到自架主機產生」；主機會看到要證明的頁面內容，看不到整份 PDF | 不可，需數 GB 記憶體 |
 | 網頁查驗端 | v1（可選） | `/verify` 網頁與 `/api/oidvp/*`，以官方查驗端的方言向政府數位憑證皮夾請求卡片，也可查驗 Bonds 自然人憑證自發卡 | 可 |
 | Bonds 年齡查驗主機 | v1（可選） | `/api/zkp/*`，與 Bonds 查驗網站相同；預設只轉送，由查驗方手機驗證，可設定在主機驗證 | 轉送可；主機驗證不可（需載入 432 MB 驗證金鑰） |
 | 行動自然人憑證簽署 | v1（可選） | `/twfido/sign`，以服務端的 SP 帳號向內政部要求簽署，SP 金鑰不放進 App | 可 |
@@ -29,7 +29,7 @@
 - 不用 Rust 重寫：zkTLS 查驗、描述檔檢查與回執簽發都在錢包的 `core`（`ZkTlsVerification`、`ZkTlsCheck`、`WebProofCredentials`）。重寫一份會讓兩邊的協定逐漸分歧。
 - `core` 的引用方式：錢包 repo 以 git submodule 釘選在指定 commit，用 Gradle composite build 建置。升級時改 submodule 指標，CI 驗證通過才發佈。
 - 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5`）。VPS 不編譯 Rust。
-- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`play-integrity`、`bonds_age_verify`、`verifier_zk`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）；CPU 具備全部 x86-64-v3 指令時優先用加速版 `linux-x86_64-v3`。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
+- 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`zkpdf`、`play-integrity`、`bonds_age_verify`、`verifier_zk`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）；CPU 具備全部 x86-64-v3 指令時優先用加速版 `linux-x86_64-v3`。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
 - 建置需要 Android SDK：錢包的 `core` 是含 Android 目標的 Kotlin Multiplatform 函式庫，composite build 會一併設定。只在 CI 與開發機需要，執行環境不需要。
 - 容器映像只放建好的發行檔（`./gradlew installDist`），不在映像內編譯。
 
@@ -279,6 +279,24 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 雜湊由原生程式庫的 `zkpassport_integrity_key_hash` 計算，只需要 `oprf` 功能，相容版即可；程式庫算不出來時啟動紀錄警告、`/healthz` 回 503，`/info` 不列 `playIntegrity`。
 - 授權與限制：`play_integrity_token_sha256`（未設定時沿用 `zktls_token_sha256`）；`play_integrity_public=true` 時任何錢包免權杖使用（仍只收設定的套件，`/info` 的 `playIntegrity` 加 `"public": true`，專案編號因此公開），與信任聯盟無關；聯盟成員之間的代理見 4.2。另一台服務端設 `play_integrity_upstream=<公開模式的服務端>` 時，不放金鑰、不加入聯盟也能提供這兩個端點：先以自己的權杖或 `play_integrity_public` 與每位址上限核對錢包，再原樣轉給上游；上游 401、403、5xx 或連不上時回 502 `upstream_unavailable`；`/info` 的 `playIntegrity` 用上游的 `appId` 與 `keyHash`（保留 10 分鐘），`public` 仍是自己的設定。上游只看得到這台的位址，所以這台所有錢包共用上游的每位址上限。每個位址每小時 `play_integrity_per_address`（預設 20）、全部 `play_integrity_total`（預設 2000）次。權杖與解開的內容不寫入 log、不保存。
 
+### 3.13 自己的 zkPDF 證明器（`zkpdf`）
+
+2026-12-26 使用者要讓手機把 zkPDF 證明交給 Cloud Run 上的服務端。端點與錢包 repo 的 `tools/zk-prover-server` 相同，錢包不必修改；請求與回應格式是錢包 core 的 `ZkPdfRemote`。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/v1/health` | 需 `Authorization: Bearer <權杖>`；`{compositions}`，這台可以產生的電路組合 |
+| POST | `/v1/zkpdf/jobs` | 需權杖；`ZkPdfProveRequest` JSON，回 202 `{id}`；已有證明在跑時 429，格式錯誤 400，過大 413 |
+| GET | `/v1/zkpdf/jobs/{id}` | 需權杖；`{state: queued\|running\|done\|failed\|cancelled, kind, done, total, result, reason, retryable}` |
+| DELETE | `/v1/zkpdf/jobs/{id}` | 需權杖；取消執行中的工作，或刪除已完成的結果 |
+
+- 主機看到的是要證明那一頁的內容（含沒有要揭露的欄位）與欄位的鹽值，看不到整份 PDF。錢包送出前會先確認，收到後以自己建立的敘述驗證每一段，所以主機無法讓錢包接受錯的證明。
+- 權杖：`zkpdf_token_sha256`，未設定時沿用 `zkpassport_token_sha256`，因為錢包的「自架主機」只有一組網址與權杖，兩種證明共用；與 zkPassport 相同，不可是 `zktls_token_sha256` 之一。
+- 啟動時下載桌面版與手機版的電路（約 200 MB，安裝後約 240 MB，含與 zkPassport 共用的 CRS）。下載期間 `/v1/health` 已列出兩種組合、工作會排隊等候，縮到 0 的主機剛啟動時錢包才不會誤判缺少電路；下載失敗後才不列，下次請求重試。
+- zkPassport 與 zkPDF 證明共用一把鎖，同時只跑一個（各需數 GB 記憶體）。
+- 結果留在記憶體 10 分鐘、可重複讀取：錢包輪詢時若回應遺失，下一次仍拿得到。最多留 8 個，超過先刪最舊的。請求與結果不寫入磁碟或 log。
+- 不在聯盟內轉送：錢包的自架主機直接填這台的網址，zkPassport 也由它處理。
+
 ## 4. 金鑰與信任
 
 - 簽章金鑰：P-256，用來簽查驗請求（`x5c`）與網頁證明回執。憑證鏈為自簽根加葉憑證（葉憑證的 dNSName 為 `public_url` 的主機），效期 20 年；整份存成一個 PEM（私鑰後接葉憑證與根）。
@@ -340,7 +358,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 ### 5.3 Cloud Run
 
-- 用同一個映像，以 `deploy/cloudrun/service.yaml` 部署，`DIW_PLATFORM=cloudrun`。Cloud Run 終止 TLS，不需要 Caddy。
+- 用同一個映像，以 `deploy/cloudrun/service.yaml` 部署，`DIW_PLATFORM=cloudrun`；只做聯盟重運算的執行個體用 `deploy/cloudrun/compute.yaml`（證明在回應之後於背景執行，所以 CPU 不可在請求之間收回）。Cloud Run 終止 TLS，不需要 Caddy。
 - 設定：整份 `server.conf` 存成 Secret Manager 的 `diw-server-conf`，掛載為 `/etc/diw-server/server.conf`。金鑰以 `DIW_SIGNING_KEY_PEM=...`（一行，`\n` 表示換行）寫在檔內。
 - 平台以 `PORT` 告知監聽連接埠；設定檔與 `DIW_LISTEN_PORT` 都未指定時才採用。
 - 執行個體上限 1：中繼與查驗工作階段都在記憶體中，兩端必須連到同一個執行個體。下限 0，閒置不計費。請求逾時 3600 秒（平台上限），涵蓋中繼房間的 15 分鐘。
@@ -399,7 +417,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | S1 | repo 骨架、submodule、Gradle、中繼、健康檢查、Dockerfile、compose、systemd 範例 | 錢包的 relay 測試對容器通過；`compose up` 後 `/healthz` 為 200 |
 | S2 | zkTLS 查驗主機與回執、存取權杖、金鑰管理；錢包加權杖設定 | 錢包 e2e 以容器為主機完成主動網頁證明；900 MB cgroup 內通過並記錄峰值 |
 | S3 | CI 映像、release tarball、部署文件（含 Cloud Run） | 在乾淨 VPS 依文件部署，Caddy 取得憑證，手機可連線；Cloud Run 部署後手機可連線 |
-| S4 | zkPDF 證明器（等 M3c） | 在大記憶體主機產生證明，手機驗證後使用 |
+| S4 | zkPDF 證明器 | 在大記憶體主機產生證明，手機驗證後使用 |
 | TWFIDO SP | 行動自然人憑證的 SP 金鑰只放在服務端（錢包可選用服務端、編譯時設定的 SP 或手動設定） | 手機透過服務端推播簽署並自行驗證簽章與 MOICA 憑證鏈（需內政部 SP 帳號，由持有帳號者執行） |
 
 各里程碑的完成情形與待驗收項目見 [STATUS.md](STATUS.md)。

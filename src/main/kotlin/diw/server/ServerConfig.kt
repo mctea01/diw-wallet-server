@@ -130,6 +130,8 @@ data class ServerConfig(
     /** Ethereum nodes for zkPassport's registries (mainnet, Sepolia); null uses the wallet core's public ones. */
     val zkPassportRpc: String? = null,
     val zkPassportSepoliaRpc: String? = null,
+    /** SHA-256 of the tokens that may send PDF pages for proving; defaults to the zkPassport prover's tokens. */
+    val zkPdfTokenHashes: List<ByteArray> = emptyList(),
     /** Read by the bundled Caddy configuration only; kept so the one settings file serves both. */
     val acmeEmail: String? = null,
     val federation: FederationSettings = FederationSettings(),
@@ -230,6 +232,7 @@ data class ServerConfig(
             "zkpassport_queue" to zkPassportQueue.toString(),
             "zkpassport_rpc" to zkPassportRpc,
             "zkpassport_sepolia_rpc" to zkPassportSepoliaRpc,
+            "zkpdf_token_sha256" to hex(zkPdfTokenHashes),
         )
         check(m.keys == ConfigKeys.names) { "effective() and ConfigKeys disagree: ${(m.keys - ConfigKeys.names) + (ConfigKeys.names - m.keys)}" }
         return m
@@ -254,13 +257,14 @@ data class ServerConfig(
         const val FEATURE_FEDERATION = "federation"
         const val FEATURE_OPRF = "oprf"
         const val FEATURE_ZKPASSPORT = "zkpassport"
+        const val FEATURE_ZKPDF = "zkpdf"
         const val FEATURE_OID4VP = "oid4vp"
         const val FEATURE_PLAY_INTEGRITY = "play-integrity"
-        /** Features whose stateless endpoints federation members can answer for each other (DESIGN 3.13). */
+        /** Features whose stateless endpoints federation members can answer for each other (DESIGN 4.2). */
         val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF, FEATURE_ZKPASSPORT, FEATURE_BONDS_AGE)
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
-            FEATURE_ZKPASSPORT, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
+            FEATURE_ZKPASSPORT, FEATURE_ZKPDF, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,
         )
         const val DEFAULT_FILE = "/etc/diw-server/server.conf"
         const val DEFAULT_PACKAGE = "diw.wallet.app"
@@ -268,6 +272,7 @@ data class ServerConfig(
         const val SECRET_SET = "<set>"
         val KEYS: Set<String> get() = ConfigKeys.names
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
+        private val SETTING_NAME = Regex("^[a-z][a-z0-9_]{0,47}$")
         private val KEY_ID = Regex("^[0-9A-Za-z._-]{1,32}$")
 
         /**
@@ -285,6 +290,8 @@ data class ServerConfig(
                 require(eq > 0) { "$origin line ${index + 1}: expected KEY=value" }
                 val name = body.substring(0, eq).trim().let { if (it.startsWith("DIW_", ignoreCase = true)) it.substring(4) else it }.lowercase()
                     .let { renamed[it] ?: it }
+                // Not a name at all is most likely a broken line of a key: never repeat it.
+                require(SETTING_NAME.matches(name)) { "$origin line ${index + 1}: expected KEY=value (a key's PEM goes on one line, \\n for its line breaks)" }
                 require(name in ConfigKeys.names) {
                     "Unknown setting: $name ($origin line ${index + 1}); fix the name, or move settings this version does not read out of the way with diw-server config-upgrade"
                 }
@@ -434,6 +441,16 @@ data class ServerConfig(
                     "zkpassport_token_sha256 must differ from zktls_token_sha256, which may be shared with other wallets"
                 }
             }
+            // The wallet keeps one address and token for both provers, so the zkPassport tokens stand in; never zkTLS's.
+            val zkPdfTokens = hashes("zkpdf_token_sha256").ifEmpty { zkPassportTokens }
+            if (FEATURE_ZKPDF in features) {
+                require(zkPdfTokens.isNotEmpty()) {
+                    "The zkpdf feature needs zkpdf_token_sha256 or zkpassport_token_sha256 (diw-server hash-token prints it)"
+                }
+                require(zkPdfTokens.none { t -> tokenHashes.any { it.contentEquals(t) } }) {
+                    "zkpdf_token_sha256 must differ from zktls_token_sha256, which may be shared with other wallets"
+                }
+            }
             val federation = FederationSettings(
                 entityId = str("federation_entity_id")?.let { httpsUrl("federation_entity_id", it) },
                 authorityHints = list("federation_authority_hints").map { httpsUrl("federation_authority_hints", it) },
@@ -551,6 +568,7 @@ data class ServerConfig(
                 zkPassportPairing = pairing,
                 zkPassportRpc = str("zkpassport_rpc")?.let { httpsUrl("zkpassport_rpc", it) },
                 zkPassportSepoliaRpc = str("zkpassport_sepolia_rpc")?.let { httpsUrl("zkpassport_sepolia_rpc", it) },
+                zkPdfTokenHashes = zkPdfTokens,
             )
         }
     }
@@ -566,7 +584,7 @@ data class FederationSettings(
     val keyPem: String? = null,
     val subordinatesFile: File? = null,
     val lifetimeHours: Int = 24,
-    /** Features answered through the superiors first (DESIGN 3.13); here only when none answers. */
+    /** Features answered through the superiors first (DESIGN 4.2); here only when none answers. */
     val forward: Set<String> = emptySet(),
     /** Superiors tried in order for [forward]; empty uses [authorityHints]. */
     val forwardAnchors: List<String> = emptyList(),

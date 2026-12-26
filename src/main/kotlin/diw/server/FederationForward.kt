@@ -97,7 +97,7 @@ class FeatureReply(
     }
 }
 
-/** A forwardable feature enabled on this server (DESIGN 3.13). Callers are authorized before [answer]. */
+/** A forwardable feature enabled on this server (DESIGN 4.2). Callers are authorized before [answer]. */
 interface LocalFeature {
     /** The answer to [method] [path], rate limited under [rateKey]. */
     suspend fun answer(method: HttpMethod, path: String, body: String?, rateKey: String): FeatureReply

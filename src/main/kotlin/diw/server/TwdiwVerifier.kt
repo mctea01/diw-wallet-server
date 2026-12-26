@@ -129,7 +129,7 @@ class TwdiwVerifier(
             private val PUBLIC = Regex("-----BEGIN PUBLIC KEY-----[\\s\\S]+?-----END PUBLIC KEY-----")
 
             /** The private key PEM followed by the public key PEM, the form [parse] reads (a platform secret). */
-            fun pem(identity: Identity): String = identity.key.toPem() + "\n" + identity.key.publicKey.toPem() + "\n"
+            fun pem(identity: Identity): String = pemText(identity.key.toPem(), identity.key.publicKey.toPem())
 
             suspend fun parse(text: String): Identity {
                 val public = PUBLIC.find(text)?.value?.let { EcPublicKey.fromPem(it) } ?: throw IllegalArgumentException("No public key in verifier_key_pem")

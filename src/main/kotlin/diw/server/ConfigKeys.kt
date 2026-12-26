@@ -29,7 +29,7 @@ object ConfigKeys {
     val groups: List<Pair<String, List<ConfigKey>>> = listOf(
         "General" to listOf(
             ConfigKey("public_url", null, "Address wallets use, e.g. https://diw.example.org; session links, relay and web verifier URLs are built from it.", required = true, example = "https://diw.example.org"),
-            ConfigKey("features", "relay", "Enabled features, comma separated: relay, zktls, bonds-age, verifier, twfido, federation, oprf, zkpassport, oid4vp."),
+            ConfigKey("features", "relay", "Enabled features, comma separated: relay, zktls, bonds-age, verifier, twfido, federation, oprf, play-integrity, zkpassport, zkpdf, oid4vp."),
             ConfigKey("acme_email", null, "Contact address for the certificate authority; read by the bundled Caddy configuration, not by the server.", example = "admin@example.org"),
         ),
         "Deployment (platform defaults apply when unset)" to listOf(
@@ -144,6 +144,9 @@ object ConfigKeys {
             ConfigKey("zkpassport_queue", "2", "Jobs that may wait behind the one being proved."),
             ConfigKey("zkpassport_rpc", null, "Ethereum mainnet node for zkPassport's registries; defaults to the wallet's public node."),
             ConfigKey("zkpassport_sepolia_rpc", null, "Ethereum Sepolia node for test requests; defaults to the wallet's public node."),
+        ),
+        "Own zkPDF prover (features=zkpdf)" to listOf(
+            ConfigKey("zkpdf_token_sha256", null, "SHA-256 of the owner's tokens that may send PDF pages for proving; defaults to zkpassport_token_sha256 (the wallet has one address and token for both provers) and is never one of zktls_token_sha256."),
         ),
     )
 

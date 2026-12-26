@@ -22,6 +22,8 @@ import diw.wallet.core.zk.native.ZkNative
 import diw.wallet.core.zk.native.bindings.nativeInfo
 import diw.wallet.core.zk.native.bindings.ZkCancelToken
 import diw.wallet.core.zk.ZkPdfAssets
+import diw.wallet.core.zk.ZkPdfEngine
+import diw.wallet.core.zk.native.ZkPdfNativeEngine
 import diw.wallet.core.zkpassport.ZkPassportProver
 import diw.wallet.core.zkpassport.JvmZkPassportVerifier
 import diw.wallet.core.zkpassport.ZkPassportConfig
@@ -55,6 +57,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.multipaz.storage.ephemeral.EphemeralStorage
 import kotlinx.serialization.json.putJsonArray
 import org.slf4j.LoggerFactory
@@ -68,7 +72,7 @@ private val log = LoggerFactory.getLogger("diw.server")
 val serverVersion: String = ServerConfig::class.java.`package`?.implementationVersion ?: "dev"
 
 /** Features whose work runs in the native library. */
-private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEATURE_OPRF, ServerConfig.FEATURE_ZKPASSPORT, ServerConfig.FEATURE_PLAY_INTEGRITY)
+private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEATURE_OPRF, ServerConfig.FEATURE_ZKPASSPORT, ServerConfig.FEATURE_ZKPDF, ServerConfig.FEATURE_PLAY_INTEGRITY)
 
 /**
  * Loads the native library (the configured native_library, else the bundled variant that suits this host) and
@@ -115,6 +119,8 @@ class Server(
     /** Replaces the zkPassport prover and its availability (tests without the native library). */
     zkPassportProving: ZkPassportProving? = null,
     zkPassportAvailable: Boolean? = null,
+    /** Replaces the zkPDF prover (tests without the native library). */
+    zkPdfEngine: ZkPdfEngine? = null,
     /** SHA-256 of the TLS certificate diw-server prover serves, carried in its pairing codes for the wallet to pin. */
     zkPassportCertificateSha256: ByteArray? = null,
 ) {
@@ -200,7 +206,7 @@ class Server(
         )
     }
 
-    /** The forwardable features enabled here, by name (DESIGN 3.13). */
+    /** The forwardable features enabled here, by name (DESIGN 4.2). */
     val localFeatures: Map<String, LocalFeature> = buildMap {
         oprf?.let { put(ServerConfig.FEATURE_OPRF, OprfFeature(it)) }
         integrity?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, IntegrityFeature(it)) }
@@ -250,7 +256,7 @@ class Server(
     val oid4vp: Oid4vpMailboxHost? = if (ServerConfig.FEATURE_OID4VP !in config.features) null else
         Oid4vpMailboxHost(config.publicUrl, config.oid4vp)
 
-    /** The CRS the zkPassport prover shares with zkPDF, installed under the data directory at start. */
+    /** The CRS both provers share, installed under the data directory at start. */
     private val zkAssets by lazy { FileZkAssetStore.bundled(File(config.dataDir, "zk-assets"), http) }
 
     /** The folder of the installed CRS; null until both files are installed. */
@@ -258,6 +264,12 @@ class Server(
         val paths = ZkPdfAssets.CRS.map { zkAssets.path(it) ?: return null }
         return File(paths.first()).parentFile
     }
+
+    /** Whether this process makes Barretenberg proofs, so every check in it must wait for the full CRS. */
+    private val provesHere = ServerConfig.FEATURE_ZKPASSPORT in config.features || ServerConfig.FEATURE_ZKPDF in config.features
+
+    /** One zkPassport or zkPDF proof at a time: each holds up to a few gigabytes. */
+    private val proofs = Mutex()
 
     private val ultraHonk = zkPassportAvailable ?: (ZkBackend.NOIR_ULTRAHONK in native)
 
@@ -269,7 +281,7 @@ class Server(
 
     /** Zero-knowledge checks of the web verifier (verifier_zk); zkPDF keeps the full CRS when this server also proves. */
     val verifierZk: VerifierZk? = if (!verifierZkEnabled) null else
-        VerifierZk(zkAssets, { ultraHonk }, withCrs = ServerConfig.FEATURE_ZKPASSPORT in config.features)
+        VerifierZk(zkAssets, { ultraHonk }, withCrs = provesHere)
 
     @Volatile private var legacyOpened = false
 
@@ -291,7 +303,7 @@ class Server(
                 nativeReady = { ultraHonk },
             )
             ZkPassportProving { chip, job, progress ->
-                ZkCancelToken().use { token ->
+                proofs.withLock { ZkCancelToken().use { token ->
                     coroutineScope {
                         // Cancelling the job signals the native prover at once (it stops between circuits); the
                         // watcher ends inside this scope, so it never touches a closed token.
@@ -308,7 +320,7 @@ class Server(
                             watcher.cancel()
                         }
                     }
-                }
+                } }
             }
         },
         queue = config.zkPassportQueue,
@@ -316,14 +328,28 @@ class Server(
         available = { ultraHonk },
     )
 
+    /** The owner's zkPDF prover (DESIGN 3.13), with the circuit files installed under the data directory at start. */
+    val zkPdf: ZkPdfHost? = if (ServerConfig.FEATURE_ZKPDF !in config.features) null else ZkPdfHost(
+        engine = zkPdfEngine ?: ZkPdfNativeEngine(zkAssets),
+        install = {
+            ZkPdfHost.COMPOSITIONS.flatMap { ZkPdfAssets.required(it, true) }.distinct().all { id ->
+                if (zkAssets.path(id) != null) return@all true
+                log.info("Installing {}", id)
+                (zkAssets.download(id) { _, _ -> } is ZkResult.Ok).also { if (!it) log.warn("Could not install {}; zkPDF proofs fail until it is", id) }
+            }
+        },
+        available = { zkPdfEngine != null || ultraHonk },
+        proving = proofs,
+    )
+
     /** One-time QR pairing for wallets on a private network (DESIGN 3.10). */
     val zkPassportPairing: ZkPassportPairing? = if (zkPassport != null && config.zkPassportPairing) ZkPassportPairing(config.publicUrl, zkPassportCertificateSha256) else null
 
     /**
-     * Whether every enabled feature can run: zktls needs TLSNotary, oprf the OPRF, zkpassport UltraHonk and
+     * Whether every enabled feature can run: zktls needs TLSNotary, oprf the OPRF, zkpassport and zkpdf UltraHonk and
      * play-integrity the key hash from the native library.
      */
-    val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (zkPassport == null || ultraHonk) &&
+    val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (!provesHere || ultraHonk) &&
         (integrity == null || integrity.keyHash != null)
 
     private val verifierIdentity: TwdiwVerifier.Identity? = if (ServerConfig.FEATURE_VERIFIER !in config.features) null else runBlocking {
@@ -354,13 +380,13 @@ class Server(
 
     /**
      * zkPassport requests from the web verifier (verifier_zk), verified here with the native checker. While this
-     * server also proves zkPassport, verification waits for the full CRS (Barretenberg keeps the first one it gets).
+     * server also proves, verification waits for the full CRS (Barretenberg keeps the first one it gets).
      */
     val zkPassportWeb: ZkPassportWeb? = if (verifierZk == null || verifierIdentity == null) null else ZkPassportWeb(
         JvmZkPassportVerifier(
             http, File(config.dataDir, "zkpassport-cache"),
-            crsDirectory = { if (zkPassport != null) crsDirectory() else null },
-            nativeReady = { ultraHonk && (zkPassport == null || crsDirectory() != null) },
+            crsDirectory = { if (provesHere) crsDirectory() else null },
+            nativeReady = { ultraHonk && (!provesHere || crsDirectory() != null) },
             legacyReady = { legacyReady() },
         ),
         config.publicUrl, config.verifierName, config.verifier,
@@ -397,7 +423,7 @@ class Server(
             trustRoot?.let { put("signing_root_sha256", it.rootSha256) }
             verifier?.let { put("verifier_did", it.did) }
             put("settings_sha256", config.settingsDigest())
-            // What this server answers for other members (DESIGN 3.13); superiors route requests by it.
+            // What this server answers for other members (DESIGN 4.2); superiors route requests by it.
             if (config.federation.share.isNotEmpty()) putJsonArray("shared_features") { config.federation.share.sorted().forEach { add(JsonPrimitive(it)) } }
         })
     }
@@ -429,6 +455,10 @@ class Server(
                     if (zkAssets.download(id) { _, _ -> } !is ZkResult.Ok) log.warn("Could not install {}; zkPassport proofs fail until it is", id)
                 }
             }
+        }
+        zkPdf?.let { host ->
+            if (!host.isAvailable) log.warn("The zkpdf feature is set but the native library has no UltraHonk prover")
+            host.start(scope)
         }
         if (bondsAge == null || !config.bondsAgeVerify || nativeAgeVerifier != null) return
         if (ZkBackend.OPENAC_SPARTAN2 !in native) {
@@ -515,6 +545,8 @@ fun Application.module(server: Server) {
                         put("pairing", server.zkPassportPairing != null)
                     })
                 }
+                // Whether this server can prove zkPDF pages for its owner's wallet (DESIGN 3.13).
+                server.zkPdf?.let { put("zkpdf", buildJsonObject { put("available", it.isAvailable) }) }
                 // Equal on every deployment with the same service settings (ServerConfig.settingsDigest).
                 put("settingsSha256", server.config.settingsDigest())
                 put("platform", server.config.platform.id)
@@ -557,6 +589,7 @@ fun Application.module(server: Server) {
         forwardableRoutes(server)
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
         server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs, server.forwarder) }
+        server.zkPdf?.let { zkPdfRoutes(it, server.config.zkPdfTokenHashes, server.jobs) }
     }
 }
 

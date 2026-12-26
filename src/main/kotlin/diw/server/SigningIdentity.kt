@@ -69,7 +69,7 @@ class SigningIdentity(val key: AsymmetricKey.X509CertifiedExplicit) {
         }
 
         fun pem(identity: SigningIdentity): String =
-            identity.key.privateKey.toPem() + "\n" + identity.chain.joinToString("\n") { it.toPem() } + "\n"
+            pemText(identity.key.privateKey.toPem(), *identity.chain.map { it.toPem() }.toTypedArray())
 
         /**
          * The identity in [file]; when it is missing and [generate] is set, a new one is written there (0600) so it
@@ -95,3 +95,9 @@ internal fun writePrivateFile(file: File, text: String) {
         .getOrElse { Files.createFile(path) }
     file.writeText(text)
 }
+
+/**
+ * PEM blocks as one text with plain line feeds: the encoder breaks base64 lines with CR LF, and a stray CR would end
+ * the line early once the text is put on one line of server.conf.
+ */
+internal fun pemText(vararg blocks: String): String = blocks.joinToString("\n", postfix = "\n").replace("\r", "")
