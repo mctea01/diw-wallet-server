@@ -68,13 +68,13 @@ class OprfHostTest {
     fun allowancesResetEachWindow() {
         var now = Instant.fromEpochSeconds(1_800_000_000)
         val host = OprfHost(key, "1", OprfLimits(perAddress = 2, total = 3), clock = { now })
-        assertTrue(host.admit("a"))
-        assertTrue(host.admit("a"))
-        assertFalse(host.admit("a"))
-        assertTrue(host.admit("b"))
-        assertFalse(host.admit("c"), "the server's allowance is used up")
+        assertEquals(Admission.OK, host.admit("a"))
+        assertEquals(Admission.OK, host.admit("a"))
+        assertEquals(Admission.RATE_LIMITED, host.admit("a"))
+        assertEquals(Admission.OK, host.admit("b"))
+        assertEquals(Admission.BUSY, host.admit("c"), "the server's allowance is used up")
         now += 61.minutes
-        assertTrue(host.admit("a"))
+        assertEquals(Admission.OK, host.admit("a"))
     }
 
     @Test

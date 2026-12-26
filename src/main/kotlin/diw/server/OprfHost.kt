@@ -37,24 +37,13 @@ class OprfHost(
         if ("oprf" !in nativeInfo().features) null else DiwJson.parseToJsonElement(oprfPublicKey(secret)).jsonObject
     }.getOrNull()
 
-    private val counts = HashMap<String, Int>()
-    private var total = 0
-    private var windowStart = clock()
+    private val allowance = WindowAllowance(limits.perAddress, limits.total, limits.window, clock)
 
-    /** Takes one evaluation from [address]'s allowance; false when it or the server's is used up. */
-    fun admit(address: String): Boolean = synchronized(counts) {
-        val now = clock()
-        if (now - windowStart >= limits.window) {
-            counts.clear()
-            total = 0
-            windowStart = now
-        }
-        val n = counts[address] ?: 0
-        if (n >= limits.perAddress || total >= limits.total) return false
-        counts[address] = n + 1
-        total++
-        true
-    }
+    /** Takes one evaluation from [address]'s allowance. */
+    fun admit(address: String): Admission = allowance.admit(address)
+
+    /** Evaluations in this window, of those the server allows; full without the native OPRF. */
+    fun load(): FeatureLoad = if (publicKey == null) FeatureLoad.FULL else allowance.load()
 
     sealed interface Answer {
         data class Ok(val body: JsonObject) : Answer

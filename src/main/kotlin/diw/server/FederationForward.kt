@@ -24,6 +24,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.createApplicationPlugin
@@ -40,6 +41,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -49,12 +53,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.multipaz.crypto.AsymmetricKey
+import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * A forwardable feature's answer, however the request reached the server that gives it. A member's answer carries
@@ -68,10 +75,25 @@ class FeatureReply(
     val via: JsonObject? = null,
     val assigned: String? = null,
 ) {
+    /** Whether the feature has no room for this request now, so another member may take it; a client's own limit is no such answer. */
+    val busy: Boolean by lazy {
+        status == HttpStatusCode.TooManyRequests &&
+            runCatching { ((DiwJson.parseToJsonElement(body) as JsonObject)["error"] as? JsonPrimitive)?.contentOrNull }.getOrNull() == BUSY
+    }
+
     companion object {
+        const val BUSY = "busy"
+
         fun ok(body: JsonObject) = FeatureReply(HttpStatusCode.OK, body.toString())
         fun error(status: HttpStatusCode, error: String, description: String) =
             FeatureReply(status, buildJsonObject { put("error", error); put("error_description", description) }.toString())
+
+        /** The refusal of a request [admission] does not let run; null when it does. */
+        fun refusal(admission: Admission): FeatureReply? = when (admission) {
+            Admission.OK -> null
+            Admission.RATE_LIMITED -> error(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
+            Admission.BUSY -> error(HttpStatusCode.TooManyRequests, BUSY, "This server's allowance is used up")
+        }
     }
 }
 
@@ -82,6 +104,9 @@ interface LocalFeature {
 
     /** The block `/info` publishes for the feature; null when this server cannot tell it. */
     suspend fun info(): JsonObject?
+
+    /** How much of its allowance is used, for federation members. */
+    fun load(): FeatureLoad
 }
 
 /** One endpoint of a forwardable feature; [maxBody] is the request body limit of a POST. */
@@ -96,6 +121,7 @@ object Forwardable {
     const val HEADER = "DIW-Federation-Request"
     const val FALLBACK_HEADER = "DIW-Federation-Fallback"
     const val RESPONSE_HEADER = "DIW-Federation-Response"
+    const val LOAD_HEADER = "DIW-Federation-Load"
     const val CAPABILITIES_PATH = "/federation/v1/capabilities"
     private const val INFO = "/federation/v1/feature/"
 
@@ -128,6 +154,13 @@ object Forwardable {
             FeatureEndpoint(HttpMethod.Post, "/api/zkp/sessions/{id}/verdict", 16 shl 10),
         ),
     )
+
+    /** The body limit of a POST to [path] of [feature]. */
+    fun maxBody(feature: String, path: String): Int = endpoints.getValue(feature).firstOrNull { e ->
+        val parts = path.split('/')
+        val pattern = e.path.split('/')
+        e.method == HttpMethod.Post && parts.size == pattern.size && pattern.indices.all { pattern[it] == parts[it] || pattern[it].startsWith("{") }
+    }?.maxBody ?: 0
 
     /** The `/info` member each feature's block goes under; features without one have no block. */
     val infoKeys = mapOf(
@@ -174,10 +207,10 @@ class IntegrityFeature(private val host: IntegrityHost) : LocalFeature {
         "/integrity/v1/decode" -> {
             val o = body?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
             val token = (o?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-            when {
-                token == null -> FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-                !host.admit(rateKey) -> FeatureReply.error(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-                else -> when (val answer = host.decode(token)) {
+            if (token == null) {
+                FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
+            } else {
+                FeatureReply.refusal(host.admit(rateKey)) ?: when (val answer = host.decode(token)) {
                     is IntegrityHost.Answer.Ok -> FeatureReply.ok(answer.body)
                     is IntegrityHost.Answer.Invalid -> FeatureReply.error(HttpStatusCode.BadRequest, answer.code, "The integrity token was not accepted")
                 }
@@ -189,6 +222,8 @@ class IntegrityFeature(private val host: IntegrityHost) : LocalFeature {
     override suspend fun info(): JsonObject? = host.keyHash?.let { hash ->
         buildJsonObject { put("appId", host.packageName); put("keyHash", hash) }
     }
+
+    override fun load(): FeatureLoad = host.load()
 }
 
 /**
@@ -205,13 +240,11 @@ class UpstreamIntegrityFeature(
         expectSuccess = false
         install(HttpTimeout) { requestTimeoutMillis = 15_000; connectTimeoutMillis = 5_000 }
     }
-    private val allowance = IntegrityAllowance(limits)
+    private val allowance = limits.allowance()
     @Volatile private var block: Pair<Long, JsonObject>? = null
 
     override suspend fun answer(method: HttpMethod, path: String, body: String?, rateKey: String): FeatureReply {
-        if (path == "/integrity/v1/decode" && !allowance.admit(rateKey)) {
-            return FeatureReply.error(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-        }
+        if (path == "/integrity/v1/decode") FeatureReply.refusal(allowance.admit(rateKey))?.let { return it }
         return try {
             val r = http.request(upstream + path) {
                 this.method = method
@@ -225,6 +258,8 @@ class UpstreamIntegrityFeature(
             when {
                 // The other server refusing this one (not public) or failing is this server's configuration problem.
                 r.status == HttpStatusCode.Unauthorized || r.status == HttpStatusCode.Forbidden || r.status.value >= 500 || !json -> unavailable
+                // The other server counts this one as one client, so its limit is this server's, not the wallet's.
+                r.status == HttpStatusCode.TooManyRequests -> FeatureReply.refusal(Admission.BUSY)!!
                 else -> FeatureReply(r.status, text)
             }
         } catch (e: CancellationException) {
@@ -254,6 +289,9 @@ class UpstreamIntegrityFeature(
         return fresh ?: block?.second
     }
 
+    /** This server's own allowance; how busy the other server is cannot be told. */
+    override fun load(): FeatureLoad = allowance.load()
+
     private val unavailable get() = FeatureReply.error(HttpStatusCode.BadGateway, "upstream_unavailable", "The Play Integrity server this one uses does not answer")
 
     private companion object {
@@ -272,8 +310,7 @@ class OprfFeature(private val host: OprfHost) : LocalFeature {
             when {
                 blinded == null -> FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
                 keyId != null && keyId != host.keyId -> FeatureReply.error(HttpStatusCode.NotFound, "unknown_key", "No such key")
-                !host.admit(rateKey) -> FeatureReply.error(HttpStatusCode.TooManyRequests, "rate_limited", "Too many requests")
-                else -> when (val answer = host.evaluate(blinded)) {
+                else -> FeatureReply.refusal(host.admit(rateKey)) ?: when (val answer = host.evaluate(blinded)) {
                     is OprfHost.Answer.Ok -> FeatureReply.ok(answer.body)
                     OprfHost.Answer.Invalid -> FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Not a point of the group")
                     OprfHost.Answer.Unavailable -> unavailable
@@ -284,6 +321,8 @@ class OprfFeature(private val host: OprfHost) : LocalFeature {
     }
 
     override suspend fun info(): JsonObject? = host.publicKey?.let { pk -> buildJsonObject { put("keyId", host.keyId); put("pk", pk) } }
+
+    override fun load(): FeatureLoad = host.load()
 
     private val unavailable get() = FeatureReply.error(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no OPRF")
 }
@@ -297,10 +336,21 @@ class OprfFeature(private val host: OprfHost) : LocalFeature {
 class FederationForwarder(
     private val config: ServerConfig,
     private val federation: Federation,
+    /** How busy a feature is on this server; null when it does not run here. */
+    private val localLoad: (String) -> FeatureLoad?,
     private val clock: Clock = Clock.System,
 ) {
-    /** The member a forwarded request came from, its request id, and the opaque client id rate limits count it under. */
-    data class Caller(val entityId: String, val client: String, val hop: Int, val bodyHash: String, val jti: String, val capable: Boolean)
+    /**
+     * The member a forwarded request came from, its request id, and the opaque client id rate limits count it under.
+     * A [capable] member can answer the request itself and tells its own [load].
+     */
+    data class Caller(
+        val entityId: String, val client: String, val hop: Int, val bodyHash: String, val jti: String, val capable: Boolean,
+        val load: FeatureLoad? = null,
+    )
+
+    /** One that may take a request: this server, the member asking, or a subordinate; [load] is null when unknown. */
+    private class Candidate(val entityId: String, val load: FeatureLoad?)
 
     /** A member this server forwards to, and the features it answers for others. */
     data class Member(val entityId: String, val superior: Boolean, val features: Set<String>)
@@ -317,6 +367,7 @@ class FederationForwarder(
     private val holders = ConcurrentHashMap<String, Pair<Long, String>>()
     private val capabilities = ConcurrentHashMap<String, Pair<Long, Set<String>>>()
     private val turns = ConcurrentHashMap<String, AtomicInteger>()
+    private val loads = MemberLoads(clock)
     private val seen = HashMap<String, Long>()
     private val random = SecureRandom()
 
@@ -328,11 +379,12 @@ class FederationForwarder(
 
     /**
      * A request for [feature] this server sends on: a job or session goes to the member that created it, anything else
-     * to subordinates that share the feature and then to the superiors in order. With [first] (federation_forward_order
-     * federation) the request is shared in turn among this server when [here] has the feature and it has no superior
-     * to send the feature to, the member [from] when
-     * it can answer itself, and the subordinates; a share for this server or for [from] is returned as an assignment, so
-     * no answer travels back and forth. Null when none answers.
+     * to subordinates that share the feature and then to the superiors in order. Work (a decoding, an evaluation, a new
+     * job or session) goes to the least busy subordinate first, and on to the next while members are busy. With [first]
+     * (federation_forward_order federation) the request is shared among this server when [here] has the feature and it
+     * has no superior to send the feature to, the member [from] when it can answer itself, and the subordinates; a
+     * share for this server or for [from] is returned as an assignment, so no answer travels back and forth. The answer
+     * is a [FeatureReply.busy] one when members were reached and none has room, and null when none answers.
      */
     suspend fun delegate(
         feature: String, method: HttpMethod, path: String, body: String?, client: String,
@@ -341,9 +393,17 @@ class FederationForwarder(
         if (hop > MAX_HOPS) return null
         val except = from?.entityId
         val tried = HashSet<String>()
+        var busy: FeatureReply? = null
         suspend fun attempt(target: String): FeatureReply? {
             if (target == except || target == federation.entityId || !tried.add(target)) return null
-            return send(target, method, path, body, client, hop, here)?.also { remember(feature, path, it, target) }
+            val reply = send(target, method, path, body, client, hop, here, feature) ?: return null
+            if (reply.busy) {
+                loads.note(target, feature, FeatureLoad.FULL)
+                busy = reply
+                return null
+            }
+            remember(feature, path, reply, target)
+            return reply
         }
         val subordinates = federation.subordinates()
         // The member holding a job or session, while it is still enrolled and shares the feature (or is a superior).
@@ -352,20 +412,29 @@ class FederationForwarder(
             val valid = if (sub != null) feature in sharedBy(sub) else feature in config.federation.forward && target in config.federation.anchors
             if (valid) attempt(target)?.let { return it } else holders.remove(feature + " " + objectId(path))
         }
-        if (first && feature in Forwardable.stateless) {
+        val shares = first && feature in Forwardable.stateless
+        val work = method == HttpMethod.Post && objectId(path) == null
+        if (shares || work) {
             // A member that sends the feature on to superiors leaves the share to the top of the federation, which
             // may assign the request back; only a server that asks no one above takes a turn itself.
             val top = feature !in config.federation.forward || config.federation.anchors.isEmpty()
-            val pool = buildList {
-                if (here && top) add(federation.entityId)
-                if (from != null && from.capable) add(from.entityId)
-                subordinates.filter { it.entityId != except && feature in sharedBy(it) }.forEach { add(it.entityId) }
+            val own = buildList {
+                if (shares && here && top) add(Candidate(federation.entityId, if (work) localLoad(feature) else null))
+                if (shares && from != null && from.capable) add(Candidate(from.entityId, if (work) from.load else null))
             }
-            val start = if (pool.isEmpty()) 0 else Math.floorMod(turns.getOrPut(feature) { AtomicInteger() }.getAndIncrement(), pool.size)
-            for (i in pool.indices) {
-                val target = pool[(start + i) % pool.size]
-                if (target == federation.entityId || target == except) return FeatureReply(HttpStatusCode.OK, "", assigned = target)
-                attempt(target)?.let { return it }
+            val sharing = sharing(feature, subordinates.filter { it.entityId != except })
+            // With one member to choose from its load changes nothing, so it is not asked.
+            val members = if (work && own.size + sharing.size > 1) reported(feature, sharing, hop) else sharing.map { Candidate(it, null) }
+            for (c in ranked(feature, own + members, shares)) {
+                if (c.entityId == federation.entityId || c.entityId == except) {
+                    // One that is full would only refuse; this server still answers for itself when no one else does.
+                    if (work && c.load?.full == true) continue
+                    if (work) log.info("federation: {} assigned to {} (load {})", feature, c.entityId, c.load ?: "unknown")
+                    return FeatureReply(HttpStatusCode.OK, "", assigned = c.entityId)
+                }
+                val reply = attempt(c.entityId)
+                if (work) log.info("federation: {} to {} (load {}): {}", feature, c.entityId, c.load ?: "unknown", reply?.status?.value ?: "next")
+                if (reply != null) return reply
             }
         } else {
             // Each subordinate is checked just before it is tried, so a healthy provider answers without waiting for others.
@@ -374,14 +443,125 @@ class FederationForwarder(
                 attempt(sub.entityId)?.let { return it }
             }
         }
-        if (feature !in config.federation.forward) return null
+        if (feature !in config.federation.forward) return busy
         for (anchor in config.federation.anchors) attempt(anchor)?.let { return it }
-        return null
+        return busy
+    }
+
+    /** The members of [subordinates] that share [feature], in their order. */
+    private suspend fun sharing(feature: String, subordinates: List<Subordinate>): List<String> = coroutineScope {
+        subordinates.map { async { if (feature in sharedBy(it)) it.entityId else null } }.awaitAll().filterNotNull()
+    }
+
+    /** [members] with their loads for [feature], each asked when it was not heard from lately. */
+    private suspend fun reported(feature: String, members: List<String>, hop: Int): List<Candidate> = coroutineScope {
+        members.map { m -> async { Candidate(m, loads.of(m, feature, loadTimeout(hop)) { askLoads(m, hop) }) } }.awaitAll()
     }
 
     /**
+     * [pool] in the order to try: by load, the least busy first and taking turns among equals; then those whose load
+     * is unknown, taking turns only when [shares] (else in their order); then the full ones, whose load may be out of date.
+     */
+    private fun ranked(feature: String, pool: List<Candidate>, shares: Boolean): List<Candidate> {
+        if (pool.size < 2) return pool
+        val start = Math.floorMod(turns.getOrPut(feature) { AtomicInteger() }.getAndIncrement(), pool.size)
+        val turn = pool.drop(start) + pool.take(start)
+        val (full, free) = turn.filter { it.load != null }.partition { it.load!!.full }
+        return free.sortedBy { it.load!!.ratio } + (if (shares) turn else pool).filter { it.load == null } + full
+    }
+
+    /** What [member] says about the loads of the features it shares, signed by it; null when it does not tell. */
+    private suspend fun askLoads(member: String, hop: Int): Map<String, FeatureLoad>? {
+        // Its superiors' features do not matter here, so it need not look for them (hop at its limit).
+        val path = Forwardable.CAPABILITIES_PATH + "?hop=" + MAX_HOPS
+        val reply = send(member, HttpMethod.Get, path, null, clientId("load"), hop, false, null)?.takeIf { it.status == HttpStatusCode.OK } ?: return null
+        val load = runCatching { (DiwJson.parseToJsonElement(reply.body) as JsonObject)["load"] as? JsonObject }.getOrNull() ?: return null
+        return ServerConfig.FORWARDABLE_FEATURES.mapNotNull { f -> FeatureLoad.parse(load[f])?.let { f to it } }.toMap()
+    }
+
+    /** A member asked at a later hop has less time, so the one that waits for it still hears its answer. */
+    private fun loadTimeout(hop: Int): Duration = LOAD_TIMEOUT * (MAX_HOPS + 1 - hop) / MAX_HOPS
+
+    /**
+     * The load this server tells member [caller] for each of [features]: its own, or for a feature it only passes on
+     * the sum of the subordinates it can pass it to.
+     */
+    suspend fun loadsFor(caller: Caller, features: Set<String>): Map<String, FeatureLoad> = coroutineScope {
+        val hop = caller.hop + 1
+        features.map { f ->
+            async {
+                val load = localLoad(f) ?: run {
+                    val members = sharing(f, federation.subordinates().filter { it.entityId != caller.entityId })
+                    val known = if (hop <= MAX_HOPS) reported(f, members, hop).map { it.load } else members.map { loads.known(it, f) }
+                    FeatureLoad.sum(known.filterNotNull())
+                }
+                load?.let { f to it }
+            }
+        }.awaitAll().filterNotNull().toMap()
+    }
+
+    /**
+     * The header that tells member [caller] how busy [feature] is here after its request; null when unknown. It is not
+     * part of the signed answer, which goes on to the wallet inside the chain: loads are for members only.
+     */
+    suspend fun loadToken(caller: Caller, feature: String): String? {
+        val load = localLoad(feature)
+            ?: FeatureLoad.sum(federation.subordinates().filter { it.entityId != caller.entityId }.mapNotNull { loads.known(it.entityId, feature) })
+            ?: return null
+        val now = clock.now().epochSeconds
+        val header = buildJsonObject { put("alg", "ES256"); put("typ", LOAD_TYPE); put("kid", federation.kid) }
+        val claims = buildJsonObject {
+            put("iss", federation.entityId)
+            put("aud", caller.entityId)
+            put("req", caller.jti)
+            put("iat", now)
+            put("exp", now + TOKEN_SECONDS)
+            put("fea", feature)
+            put("lod", load.toJson())
+        }
+        return signJws(header, claims, AsymmetricKey.anonymous(federation.key))
+    }
+
+    /** Notes the load [target] told with its answer to the request [jti]; anything it did not sign for it is ignored. */
+    private suspend fun noteLoad(target: String, jti: String, feature: String, compact: String) {
+        try {
+            val jws = Jws.parse(compact)
+            require(jws.alg == "ES256" && jws.typ == LOAD_TYPE && verifies(jws, keysOf(target)!!))
+            val c = jws.payload
+            require(c.str("iss") == target && c.str("aud") == federation.entityId && c.str("req") == jti && c.str("fea") == feature)
+            FeatureLoad.parse(c["lod"])?.let { loads.note(target, feature, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // An answer without a usable load still counts.
+        }
+    }
+
+    /**
+     * Sends the new job or session [call] asks for to another member while this server, which runs [feature] on its own
+     * routes, has no room; false when none takes it, and the route then refuses it itself.
+     */
+    suspend fun overflow(call: ApplicationCall, feature: String, body: String): Boolean {
+        val caller = call.attributes.getOrNull(FederatedCaller)
+        if (caller == null && feature !in config.federation.forward) return false
+        val r = passOn(call, caller, feature, body)?.takeIf { !it.busy } ?: return false
+        call.respondFeature(r)
+        return true
+    }
+
+    /** [call]'s request sent on for its wallet or for member [caller], by a server that runs [feature] on its own routes. */
+    suspend fun passOn(call: ApplicationCall, caller: Caller?, feature: String, body: String?): FeatureReply? {
+        val method = call.request.httpMethod
+        val path = call.request.uri
+        return if (caller != null) route(feature, method, path, body, caller) else delegate(feature, method, path, body, clientId(call.clientKey()))
+    }
+
+    /** Whether another member holds the job or session [path] names. */
+    fun heldElsewhere(feature: String, path: String): Boolean = holder(feature, path) != null
+
+    /**
      * A member's request for [feature] this server does not answer itself, sent on as [delegate] does but never back
-     * to the member it came from, except as an assignment. Null when no one answers.
+     * to the member it came from, except as an assignment.
      */
     suspend fun route(feature: String, method: HttpMethod, path: String, body: String?, caller: Caller, here: Boolean = false, first: Boolean = false): FeatureReply? =
         delegate(feature, method, path, body, caller.client, caller.hop + 1, from = caller, here = here, first = first)
@@ -467,7 +647,7 @@ class FederationForwarder(
         val client = c.str("cid")!!.take(64)
         val jti = c.str("jti")!!
         require(fresh(jti, exp))
-        Caller(iss, client, hop, c.str("bsh")!!, jti, (c["cap"] as? JsonPrimitive)?.contentOrNull == "true")
+        Caller(iss, client, hop, c.str("bsh")!!, jti, (c["cap"] as? JsonPrimitive)?.contentOrNull == "true", FeatureLoad.parse(c["lod"]))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -544,11 +724,13 @@ class FederationForwarder(
 
     /**
      * [target]'s answer, or null when it gives none (unreachable, a server error, it does not take the request, or its
-     * answer is not signed by it for this request).
+     * answer is not signed by it for this request). The load it tells for [feature] is noted.
      */
-    private suspend fun send(target: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int, capable: Boolean): FeatureReply? = try {
+    private suspend fun send(
+        target: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int, capable: Boolean, feature: String?,
+    ): FeatureReply? = try {
         val jti = b64(ByteArray(16).also(random::nextBytes))
-        val token = token(target, jti, method, path, body, client, hop, capable)
+        val token = token(target, jti, method, path, body, client, hop, if (capable && feature != null) localLoad(feature) else null, capable)
         val r = http.request(endpoint(target) + path) {
             this.method = method
             header(Forwardable.HEADER, token)
@@ -558,10 +740,12 @@ class FederationForwarder(
             }
         }
         val text = r.bodyAsText()
+        if (feature != null) r.headers[Forwardable.LOAD_HEADER]?.let { noteLoad(target, jti, feature, it) }
         if (answers(r.status, text)) answerOf(target, jti, r.status, text, r.headers[Forwardable.RESPONSE_HEADER]) else null
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        loads.failed(target)
         null
     }
 
@@ -620,7 +804,7 @@ class FederationForwarder(
         else -> true
     }
 
-    private suspend fun token(target: String, jti: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int, capable: Boolean): String {
+    private suspend fun token(target: String, jti: String, method: HttpMethod, path: String, body: String?, client: String, hop: Int, load: FeatureLoad?, capable: Boolean): String {
         val now = clock.now().epochSeconds
         val header = buildJsonObject { put("alg", "ES256"); put("typ", TYPE); put("kid", federation.kid) }
         val claims = buildJsonObject {
@@ -634,8 +818,10 @@ class FederationForwarder(
             put("bsh", bodyHash((body ?: "").encodeToByteArray()))
             put("cid", client)
             put("hop", hop)
-            // This server can answer the request itself, so a superior may assign it back rather than relay an answer.
+            // This server can answer the request itself, so a superior may assign it back rather than relay an answer,
+            // and compares its load with the other members'.
             if (capable) put("cap", true)
+            load?.let { put("lod", it.toJson()) }
         }
         return signJws(header, claims, AsymmetricKey.anonymous(federation.key))
     }
@@ -652,7 +838,10 @@ class FederationForwarder(
     companion object {
         const val TYPE = "diw-forward+jwt"
         const val ANSWER_TYPE = "diw-forward-answer+jwt"
+        const val LOAD_TYPE = "diw-forward-load+jwt"
         const val MAX_HOPS = 3
+        private val LOAD_TIMEOUT = 1.seconds
+        private val log = LoggerFactory.getLogger("diw.server.federation")
         private const val TOKEN_SECONDS = 60L
         private const val SKEW = 30L
         private const val INFO_SECONDS = 600L
@@ -672,11 +861,17 @@ class FederationForwarder(
     }
 }
 
+/** Answers with a member's answer or an assignment, which the signed answer header then tells. */
+internal suspend fun ApplicationCall.respondFeature(r: FeatureReply) {
+    if (r.src != null || r.assigned != null) attributes.put(FederationAnswer, r)
+    val text = r.assigned?.let { buildJsonObject { put("assigned", it) }.toString() } ?: r.body
+    respondText(text, ContentType.Application.Json, r.status)
+}
 
 /**
  * The endpoints of the forwardable features (DESIGN 4.2). With federation_forward_order local, a request is answered
- * here when this server has the feature, and sent on only when it lacks it or fails here; with federation, it is sent
- * on first and answered here when a superior assigns it back or no member answers. Wallets' requests go to members
+ * here when this server has the feature, and sent on only when it lacks it, fails or has no room here; with federation,
+ * it is sent on first and answered here when a superior assigns it back or no member answers. Wallets' requests go to members
  * only for features in federation_forward; members' signed requests are taken for features in federation_share.
  * zkPassport jobs and Bonds age sessions this server runs itself keep their own routes; [federationIntercept] admits
  * members' requests to them.
@@ -696,11 +891,7 @@ fun Route.forwardableRoutes(server: Server) {
         if (own) continue
         for (e in endpoints) route(e.path, e.method) {
             handle {
-                suspend fun reply(r: FeatureReply) {
-                    if (r.src != null || r.assigned != null) call.attributes.put(FederationAnswer, r)
-                    val text = r.assigned?.let { buildJsonObject { put("assigned", it) }.toString() } ?: r.body
-                    call.respondText(text, ContentType.Application.Json, r.status)
-                }
+                suspend fun reply(r: FeatureReply) = call.respondFeature(r)
                 val path = call.request.uri
                 val body = if (e.maxBody > 0) {
                     call.receiveLimited(e.maxBody) ?: return@handle reply(FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Malformed request"))
@@ -727,26 +918,33 @@ fun Route.forwardableRoutes(server: Server) {
                 var failed: FeatureReply? = null
                 if (local != null && !first) {
                     val r = local.answer(e.method, e.path, body, rateKey)
-                    if (r.status.value < 500) return@handle reply(r)
+                    if (r.status.value < 500 && !r.busy) return@handle reply(r)
                     failed = r
                 }
-                val here = local != null && failed == null
-                val r = if (caller != null) {
+                suspend fun ask(here: Boolean): FeatureReply? = if (caller != null) {
                     forwarder!!.route(feature, e.method, path, body, caller, here, first)
                 } else {
                     forwarder!!.delegate(feature, e.method, path, body, forwarder.clientId(rateKey), here = here, first = first)
                 }
+                // An answer from a member, or this request assigned back to the member that asked.
+                fun settles(r: FeatureReply?) = r != null && !r.busy && (r.assigned == null || r.assigned == caller?.entityId)
+                val r = ask(here = local != null && failed == null)
                 when {
-                    // An answer from a member, or this request assigned back to the member that asked.
-                    r != null && (r.assigned == null || r.assigned == caller?.entityId) -> reply(r)
-                    // Assigned to this server: answered here, and no answer travels through the superior.
-                    r != null -> reply(answerHere())
+                    settles(r) -> reply(r!!)
+                    // Assigned to this server: answered here, and no answer travels through the superior. Its room may
+                    // have gone since it was chosen; the other members then get their turn.
+                    r?.assigned != null -> {
+                        val own = answerHere()
+                        reply(if (own.busy) ask(here = false)?.takeIf(::settles) ?: own else own)
+                    }
                     failed != null -> reply(failed)
                     local != null -> {
                         // No member answers: this server answers for now with its own settings.
                         if (caller == null) call.response.header(Forwardable.FALLBACK_HEADER, "local")
                         reply(answerHere())
                     }
+                    // Members were reached and all are busy: the wallet may try again soon.
+                    r != null -> reply(r)
                     caller != null -> reply(FeatureReply.error(HttpStatusCode.ServiceUnavailable, "no_provider", "No federation member answers $feature"))
                     else -> reply(FeatureReply.error(HttpStatusCode.ServiceUnavailable, "federation_unavailable", "No federation member answers $feature"))
                 }
@@ -806,15 +1004,27 @@ class FederationCapabilities(
     }
 }
 
-/** `GET /federation/v1/capabilities`: the features this server answers for other members; superiors' count [FederationForwarder.MAX_HOPS] away at most. */
+/**
+ * `GET /federation/v1/capabilities`: the features this server answers for other members; superiors' count
+ * [FederationForwarder.MAX_HOPS] away at most. A member that signs the request also reads how busy each one is; the
+ * public answer does not tell, as it would show how much the server is used.
+ */
 private fun Route.capabilitiesRoute(server: Server) {
     get(Forwardable.CAPABILITIES_PATH) {
+        val caller = call.request.header(Forwardable.HEADER)?.let { signed ->
+            server.forwarder!!.verify(signed, HttpMethod.Get, call.request.uri)?.takeIf { it.bodyHash == bodyHash(ByteArray(0)) }
+                ?: return@get call.respondError(HttpStatusCode.Unauthorized, "federation_unauthorized", "Not a request of a federation member this server accepts")
+        }
+        caller?.let { call.attributes.put(FederatedCaller, it) }
         val hop = call.request.queryParameters["hop"]?.toIntOrNull()?.coerceIn(0, FederationForwarder.MAX_HOPS) ?: 0
         val c = FederationCapabilities.of(server, hop)
         val settings = server.config.federation
+        val shared = c.shared(settings.share, settings.forward)
+        val load = caller?.let { server.forwarder!!.loadsFor(it, shared) }
         call.respondJson(buildJsonObject {
             put("entity_id", server.federation!!.entityId)
-            putJsonArray("features") { c.shared(settings.share, settings.forward).sorted().forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("features") { shared.sorted().forEach { add(JsonPrimitive(it)) } }
+            load?.let { put("load", buildJsonObject { it.forEach { (feature, l) -> put(feature, l.toJson()) } }) }
         })
     }
 }
@@ -822,45 +1032,69 @@ private fun Route.capabilitiesRoute(server: Server) {
 /**
  * Admits a federation member's signed request to a feature this server runs on its own routes (zkPassport jobs, Bonds
  * age sessions) and shares: the member and its client id go on the call for the route's authorization and limits, and
- * the body is checked against the signed hash when the route reads it.
+ * the body is checked against the signed hash when the route reads it. A request for a job or session another member
+ * took while this server had no room goes on to that member.
  */
 fun Application.federationIntercept(server: Server) {
     val forwarder = server.forwarder ?: return
     intercept(ApplicationCallPipeline.Plugins) {
-        val signed = call.request.header(Forwardable.HEADER) ?: return@intercept
         // Feature info blocks are answered by infoRoute, which checks the request itself (once, as its id is single use).
-        if (Forwardable.isInfo(call.request.path())) return@intercept
-        val feature = Forwardable.featureOf(call.request.path())?.takeIf { it in server.ownRouteFeatures } ?: return@intercept
-        val caller = forwarder.verify(signed, call.request.httpMethod, call.request.uri)
+        val path = call.request.path()
+        if (Forwardable.isInfo(path)) return@intercept
+        val feature = Forwardable.featureOf(path)?.takeIf { it in server.ownRouteFeatures } ?: return@intercept
+        val signed = call.request.header(Forwardable.HEADER)
         val bodiless = call.request.httpMethod == HttpMethod.Get || call.request.httpMethod == HttpMethod.Delete
-        if (caller == null || feature !in server.config.federation.share || (bodiless && caller.bodyHash != bodyHash(ByteArray(0)))) {
-            call.respondError(HttpStatusCode.Unauthorized, "federation_unauthorized", "Not a request of a federation member this server accepts")
-            finish()
-            return@intercept
+        var caller: FederationForwarder.Caller? = null
+        if (signed != null) {
+            caller = forwarder.verify(signed, call.request.httpMethod, call.request.uri)
+            if (caller == null || feature !in server.config.federation.share || (bodiless && caller.bodyHash != bodyHash(ByteArray(0)))) {
+                call.respondError(HttpStatusCode.Unauthorized, "federation_unauthorized", "Not a request of a federation member this server accepts")
+                finish()
+                return@intercept
+            }
+            call.attributes.put(FederatedCaller, caller)
+            if (!bodiless) call.attributes.put(SignedBodyHash, caller.bodyHash)
         }
-        call.attributes.put(FederatedCaller, caller)
-        if (!bodiless) call.attributes.put(SignedBodyHash, caller.bodyHash)
+        if (!forwarder.heldElsewhere(feature, path)) return@intercept
+        // A wallet without access is refused by the route, as for a job of this server.
+        if (caller == null && !Forwardable.walletAllowed(server.config, feature, path, call.request.header("Authorization"))) return@intercept
+        val body = if (bodiless) null else call.receiveLimited(Forwardable.maxBody(feature, path))
+        if (!bodiless && body == null) {
+            call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
+        } else {
+            val r = forwarder.passOn(call, caller, feature, body)
+            if (r != null) call.respondFeature(r)
+            else call.respondError(HttpStatusCode.ServiceUnavailable, "federation_unavailable", "The member that has this does not answer")
+        }
+        finish()
     }
     // Every answer of a forwardable feature is signed: for the member that asked, or for the wallet (DESIGN 4.2).
     install(createApplicationPlugin("FederationAnswers") {
         on(ResponseBodyReadyForSend) { call, content ->
-            if (Forwardable.featureOf(call.request.path()) == null) return@on
+            val feature = Forwardable.featureOf(call.request.path())
+            val caller = call.attributes.getOrNull(FederatedCaller)
+            // A member's question for loads is answered signed as well.
+            if (feature == null && caller == null) return@on
             val bytes = (content as? OutgoingContent.ByteArrayContent)?.bytes() ?: return@on
             val status = content.status ?: call.response.status() ?: HttpStatusCode.OK
             val token = forwarder.answerToken(
-                call.attributes.getOrNull(FederatedCaller), call.request.httpMethod, call.request.uri, status.value, bytes,
-                call.attributes.getOrNull(FederationAnswer),
+                caller, call.request.httpMethod, call.request.uri, status.value, bytes, call.attributes.getOrNull(FederationAnswer),
             )
-            transformBodyTo(SignedAnswer(content, token))
+            val load = if (caller != null && feature != null) forwarder.loadToken(caller, feature) else null
+            transformBodyTo(SignedAnswer(content, token, load))
         }
     })
 }
 
-/** [inner] with the signed answer header added. */
-private class SignedAnswer(private val inner: OutgoingContent.ByteArrayContent, token: String) : OutgoingContent.ByteArrayContent() {
+/** [inner] with the signed answer header added, and for a member the signed load. */
+private class SignedAnswer(private val inner: OutgoingContent.ByteArrayContent, token: String, load: String?) : OutgoingContent.ByteArrayContent() {
     override val contentType get() = inner.contentType
     override val contentLength get() = inner.contentLength
     override val status get() = inner.status
-    override val headers: Headers = HeadersBuilder().apply { appendAll(inner.headers); append(Forwardable.RESPONSE_HEADER, token) }.build()
+    override val headers: Headers = HeadersBuilder().apply {
+        appendAll(inner.headers)
+        append(Forwardable.RESPONSE_HEADER, token)
+        load?.let { append(Forwardable.LOAD_HEADER, it) }
+    }.build()
     override fun bytes(): ByteArray = inner.bytes()
 }
