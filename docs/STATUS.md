@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-26（新增自己的 zkPDF 證明器 `zkpdf`；Cloud Run 運算用範本與實際部署）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-27（錢包子模組更新到含 PR #262：修正平台完整性人臉比對的證明）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -29,8 +29,8 @@
 | 信任聯盟（OpenID Federation 1.0） | `federation` | 可用 | `FederationTest` | 可當下級，也可當上級 |
 | 聯盟內請求代理（`play-integrity`、`oprf`、`zkpassport`、`bonds-age`） | `federation_forward`、`federation_share`、`federation_forward_order` | 可用；`zkpassport` 的登錄與能力查詢已在實際部署確認（2026-12-26），轉送的證明工作與其他功能未驗證 | `FederationLoadTest`、`IntegrityHostTest`、`FederationTest` | 成員轉給分享該功能的下級或錨點，工作與工作階段固定到同一台；新請求依成員回報的負載交給最空的一台，滿載換下一台（舊版成員不回報負載，仍可混用），負載只有成員看得到；預設本機有的功能本機回應，滿載時才交給聯盟；`federation` 順序時 Play Integrity、OPRF 由錨點分配，指派給請求端時只回簽章指派；回應一律簽章，轉交時附原始簽章與下級聲明；替代錨點依序嘗試，都失敗時本機有該功能（只限 Play Integrity、OPRF）才暫時自行回應；`/info` 的 `federation.capabilities` 列出聯盟總能力；錢包尚未核對回應簽章；zkTLS、網頁查驗端、中繼、轉送信箱、行動自然人憑證綁定服務端金鑰不代理；原生執行檔的 reachability metadata 未重新產生 |
 | 本專案 OPRF `/oprf/v1/*` | `oprf` | 可用 | `OprfHostTest` | 需要含 `oprf` 的原生程式庫 |
-| Play Integrity `/integrity/v1/*`（zkPassport 官方 Android 人臉比對電路的平台完整性等級） | `play-integrity` | 可用，未以實機權杖驗證 | `IntegrityHostTest` | Cloud 專案編號與兩把金鑰只放 secret，`/info` 只列金鑰雜湊；需要原生程式庫算雜湊（自錢包 PR #209 起只需 `oprf`，相容版即可）；使用者要在 Play Console 下載回應加密金鑰並設定；`play_integrity_public` 可讓其他人的錢包免權杖使用（預設關）；`play_integrity_upstream` 讓沒有金鑰的服務端不經聯盟轉給公開模式的服務端（上游以這台的位址計次） |
-| 自己的 zkPassport 證明器 `/zkpassport/v1/jobs` | `zkpassport` | 可用 | `ZkPassportHostTest`、`ZkPassportClientInteropTest` | 需要含 `zkpdf` 的原生程式庫；1 GB 主機可能不夠；本專案 FaceMatch（手機比對並簽署後轉送）的金鑰證明版電路由錢包 release `zkpassport-facematch-v1` 提供（2026-11-15 已發佈）；2026-12-10 起電路版本依鏈上電路註冊表的最新根選擇（內建 0.23.0 為退回版本） |
+| Play Integrity `/integrity/v1/*`（zkPassport 官方 Android 人臉比對電路的平台完整性等級） | `play-integrity` | 可用；2026-12-27 實機權杖已能解開並通過檢查，用它產生的證明待重測 | `IntegrityHostTest` | Cloud 專案編號與兩把金鑰只放 secret，`/info` 只列金鑰雜湊；需要原生程式庫算雜湊（自錢包 PR #209 起只需 `oprf`，相容版即可）；使用者要在 Play Console 下載回應加密金鑰並設定；`play_integrity_public` 可讓其他人的錢包免權杖使用（預設關）；`play_integrity_upstream` 讓沒有金鑰的服務端不經聯盟轉給公開模式的服務端（上游以這台的位址計次） |
+| 自己的 zkPassport 證明器 `/zkpassport/v1/jobs` | `zkpassport` | 可用 | `ZkPassportHostTest`、`ZkPassportClientInteropTest` | 需要含 `zkpdf` 的原生程式庫；1 GB 主機可能不夠；本專案 FaceMatch（手機比對並簽署後轉送）的金鑰證明版電路由錢包 release `zkpassport-facematch-v1` 提供（2026-11-15 已發佈）；2026-12-10 起電路版本依鏈上電路註冊表的最新根選擇（內建 0.23.0 為退回版本）；2026-12-27 修正平台完整性人臉比對以 `acir_input` 失敗（錢包 PR #262：兩張以上中繼憑證的鏈、Google 簽章的高 s 值），轉送時實際證明的那一台要更新 |
 | OpenID4VP 轉送信箱 `/oid4vp/v1/*` | `oid4vp` | 可用 | `Oid4vpMailboxTest`（以錢包 core 的用戶端對路由） | 手機查驗方的線上查驗；只轉存加密回應。不含在 `relay` 裡，P5 以前設定的服務端要在 `features` 加上 `oid4vp`（需要 `oid4vp_token_sha256` 或 `zktls_token_sha256`），否則錢包的「經服務端轉送」會被拒（錢包現在會先讀 `/info` 並說明） |
 | 臨時證明器 `diw-server prover` | 指令 | 可用 | `ZkPassportPairingTest` | 內網限定、一次性 QR 配對 |
 | 健康檢查與版本資訊 `/healthz`、`/info` | 固定 | 可用 | `ServerTest`、`ConfigTest` | |
