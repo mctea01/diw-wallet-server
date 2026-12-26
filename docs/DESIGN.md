@@ -337,7 +337,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 ### 5.3 Cloud Run
 
-- 用同一個映像，以 `deploy/cloudrun/service.yaml` 部署，`DIW_PLATFORM=cloudrun`。Cloud Run 終止 TLS，不需要 Caddy。
+- 用同一個映像，以 `deploy/cloudrun/service.yaml` 部署，`DIW_PLATFORM=cloudrun`；只做聯盟重運算的執行個體用 `deploy/cloudrun/compute.yaml`（證明在回應之後於背景執行，所以 CPU 不可在請求之間收回）。Cloud Run 終止 TLS，不需要 Caddy。
 - 設定：整份 `server.conf` 存成 Secret Manager 的 `diw-server-conf`，掛載為 `/etc/diw-server/server.conf`。金鑰以 `DIW_SIGNING_KEY_PEM=...`（一行，`\n` 表示換行）寫在檔內。
 - 平台以 `PORT` 告知監聽連接埠；設定檔與 `DIW_LISTEN_PORT` 都未指定時才採用。
 - 執行個體上限 1：中繼與查驗工作階段都在記憶體中，兩端必須連到同一個執行個體。下限 0，閒置不計費。請求逾時 3600 秒（平台上限），涵蓋中繼房間的 15 分鐘。

@@ -1,0 +1,57 @@
+# Cloud Run service for the heavy work of a federation whose anchor is a small always-on host (zkPassport proofs, and
+# Bonds age checks with bonds_age_verify); docs/deploy.md section 5.1 has the steps. Replace PROJECT and REGION first.
+# A server that also runs relay, zktls or the web verifier uses service.yaml instead.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: diw-compute
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        # Jobs live in one instance's memory, so never run more than one.
+        autoscaling.knative.dev/maxScale: "1"
+        autoscaling.knative.dev/minScale: "0"
+        # A proof runs after its request was answered. Without this Cloud Run takes the CPU away between requests; with
+        # it the instance is billed from start to stop, the idle time after the last request included.
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      serviceAccountName: diw-compute-run@PROJECT.iam.gserviceaccount.com
+      timeoutSeconds: 900
+      containerConcurrency: 80
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/ghcr/mctea01/diw-wallet-server:latest
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: DIW_PLATFORM
+              value: cloudrun
+            - name: JAVA_OPTS
+              value: -Xmx1g -XX:+UseSerialGC -XX:MaxMetaspaceSize=192m
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/diw-server
+              readOnly: true
+          resources:
+            limits:
+              # Proving uses one thread per CPU, up to eight.
+              cpu: "4"
+              # The disk is memory too: 190 MB after start for zkpassport, 1.1 GB with bonds_age_verify's keys; a proof
+              # itself takes 1 to 2 GB.
+              memory: 8Gi
+          startupProbe:
+            httpGet:
+              path: /healthz
+            periodSeconds: 2
+            failureThreshold: 30
+      volumes:
+        - name: settings
+          secret:
+            secretName: diw-server-conf
+            items:
+              - key: latest
+                path: server.conf

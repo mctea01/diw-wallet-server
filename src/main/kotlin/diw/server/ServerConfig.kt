@@ -268,6 +268,7 @@ data class ServerConfig(
         const val SECRET_SET = "<set>"
         val KEYS: Set<String> get() = ConfigKeys.names
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
+        private val SETTING_NAME = Regex("^[a-z][a-z0-9_]{0,47}$")
         private val KEY_ID = Regex("^[0-9A-Za-z._-]{1,32}$")
 
         /**
@@ -285,6 +286,8 @@ data class ServerConfig(
                 require(eq > 0) { "$origin line ${index + 1}: expected KEY=value" }
                 val name = body.substring(0, eq).trim().let { if (it.startsWith("DIW_", ignoreCase = true)) it.substring(4) else it }.lowercase()
                     .let { renamed[it] ?: it }
+                // Not a name at all is most likely a broken line of a key: never repeat it.
+                require(SETTING_NAME.matches(name)) { "$origin line ${index + 1}: expected KEY=value (a key's PEM goes on one line, \\n for its line breaks)" }
                 require(name in ConfigKeys.names) {
                     "Unknown setting: $name ($origin line ${index + 1}); fix the name, or move settings this version does not read out of the way with diw-server config-upgrade"
                 }

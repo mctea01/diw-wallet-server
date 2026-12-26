@@ -64,7 +64,8 @@ class ConfigTest {
     fun everyImageAndUnitNamesItsPlatformAndNoServiceSetting() {
         val expected = mapOf(
             "Dockerfile" to Platform.CONTAINER, "Dockerfile.native" to Platform.CONTAINER, "compose.yaml" to Platform.COMPOSE,
-            "deploy/cloudrun/service.yaml" to Platform.CLOUD_RUN, "deploy/cloudflare/src/index.ts" to Platform.CLOUDFLARE,
+            "deploy/cloudrun/service.yaml" to Platform.CLOUD_RUN,
+            "deploy/cloudrun/compute.yaml" to Platform.CLOUD_RUN, "deploy/cloudflare/src/index.ts" to Platform.CLOUDFLARE,
             "deploy/systemd/diw-server.service" to Platform.HOST,
         )
         for ((path, platform) in expected) {
@@ -96,6 +97,32 @@ class ConfigTest {
         assertEquals("查驗 站", c.verifierName)
         assertFailsWith<IllegalArgumentException> { ServerConfig.parseFile("DIW_PLATFORM=compose", "test") }
         assertFailsWith<IllegalArgumentException> { ServerConfig.parseFile("no equals sign", "test") }
+    }
+
+    @Test
+    fun aKeyBrokenOverTwoLinesIsRefusedWithoutRepeatingIt() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            ServerConfig.parseFile("DIW_FEDERATION_KEY_PEM=-----BEGIN PRIVATE KEY-----\\nAAAA\r\\nSECRETPART==\\n", "test")
+        }
+        assertTrue("line 2" in e.message!! && "secretpart" !in e.message!!.lowercase(), e.message)
+    }
+
+    /** Key files go on one line of server.conf with \\n for line breaks; a CR in them would end that line early. */
+    @Test
+    fun writtenKeysFitOnOneLineOfTheFile() = kotlinx.coroutines.runBlocking<Unit> {
+        val url = "https://diw.example.org"
+        val identity = SigningIdentity.create(url)
+        val pems = mapOf(
+            "signing_key_pem" to SigningIdentity.pem(identity),
+            "federation_key_pem" to Federation.pem(Federation.createKey()),
+            "verifier_key_pem" to TwdiwVerifier.Identity.pem(TwdiwVerifier.Identity.create()),
+        )
+        val text = "DIW_PUBLIC_URL=$url\nDIW_FEATURES=federation\n" +
+            pems.entries.joinToString("\n") { (k, v) -> "DIW_${k.uppercase()}=" + v.replace("\n", "\\n") }
+        val c = ServerConfig.from(ServerConfig.parseFile(text, "test"))
+        assertEquals(identity.rootSha256, SigningIdentity.parse(c.signingKeyPem!!).rootSha256)
+        Federation.parseKey(c.federation.keyPem!!)
+        TwdiwVerifier.Identity.parse(c.verifierKeyPem!!)
     }
 
     @Test

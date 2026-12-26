@@ -156,7 +156,7 @@ class Federation(
         private val PUBLIC = Regex("-----BEGIN PUBLIC KEY-----[\\s\\S]+?-----END PUBLIC KEY-----")
 
         /** The private key PEM followed by the public key PEM, the form [parseKey] reads. */
-        fun pem(key: EcPrivateKey): String = key.toPem() + "\n" + key.publicKey.toPem() + "\n"
+        fun pem(key: EcPrivateKey): String = pemText(key.toPem(), key.publicKey.toPem())
 
         fun parseKey(text: String): EcPrivateKey {
             val public = PUBLIC.find(text)?.value?.let { EcPublicKey.fromPem(it) } ?: throw IllegalArgumentException("No public key in the federation key")

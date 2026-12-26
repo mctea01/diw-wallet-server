@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-25（證明的執行緒數依可用 CPU 決定，x86_64 另附 AVX2 加速版原生程式庫）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-26（金鑰檔可直接放進 `server.conf` 的一行；新增 Cloud Run 運算用範本）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -45,7 +45,7 @@
 |---|---|---|
 | 容器（compose 加 Caddy） | `compose.yaml`、`Dockerfile`、`deploy/caddy` | 檔案與文件齊備；映像只有 amd64 |
 | 不用容器（systemd） | `deploy/systemd`、Release 的 tar（附 jlink 執行環境，x86_64 Linux，glibc 2.28 以上） | 檔案與文件齊備；原生執行檔需要 glibc 2.34 以上 |
-| Google Cloud Run | `deploy/cloudrun/service.yaml` | 檔案與文件齊備 |
+| Google Cloud Run | `deploy/cloudrun/service.yaml`（完整服務）、`deploy/cloudrun/compute.yaml`（只做聯盟的重運算） | 檔案與文件齊備；運算用設定以 0.5.40 映像在本機容器驗證啟動、登錄與轉送，尚未在 Cloud Run 上驗收，也沒有以真實護照產生證明 |
 | Cloudflare Containers | `deploy/cloudflare` | 檔案與文件齊備 |
 | 臨時證明器下載（jar 與各系統的原生版） | `.github/workflows/prover.yml` | workflow 已在 main；推標籤時附加到 Release，也可手動執行取得 Artifact |
 | 穩定版發佈 | `tools/stable-release.sh`、`tools/release-notes.py`、`.github/workflows/stable-release.yml` | 腳本與 workflow 都在 main，尚未實際發佈；換版本線需要 secret `RELEASE_TOKEN` |

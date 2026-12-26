@@ -127,8 +127,9 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
 3. 存取權杖：自訂一個至少 16 字元的權杖，以 `printf '%s\n' "<權杖>" | docker run --rm -i --entrypoint /opt/diw-server/bin/diw-server ghcr.io/mctea01/diw-wallet-server:<版本> hash-token` 取得 SHA-256。
 4. 編輯 `server.conf`：`DIW_PUBLIC_URL`、`DIW_FEATURES`、`DIW_ZKTLS_TOKEN_SHA256`，並把金鑰放成一行（換行寫成 `\n`）：
    ```sh
-   printf 'DIW_SIGNING_KEY_PEM=%s\n' "$(awk '{printf "%s\\n", $0}' signing.pem)" >> server.conf
+   printf 'DIW_SIGNING_KEY_PEM=%s\n' "$(tr -d '\r' < signing.pem | tr '\n' '|' | sed 's/|/\\n/g')" >> server.conf
    ```
+   `tr -d '\r'` 不可省略：0.5.40（含）以前的 `keygen` 在金鑰內文留下 CR，會讓設定檔在該處斷行而拒絕啟動。
 5. 整份設定存進 Secret Manager，讓服務帳號可以讀取：
    ```sh
    gcloud secrets create diw-server-conf --data-file=server.conf
@@ -149,6 +150,35 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
 - 執行個體上限固定為 1。中繼的兩端必須連到同一個執行個體，不可調高。
 - 每條 WebSocket 連線最長 60 分鐘，中繼房間的上限是 15 分鐘，不受影響。
 - 閒置後第一次連線需要冷啟動（JVM 映像數秒，原生映像不到 1 秒）。要避免可把 `minScale` 改為 1，但會持續計費。
+
+### 5.1 只做聯盟的重運算（zkPassport 證明）
+
+常駐的小主機當信任聯盟的上級，Cloud Run 只替它產生 zkPassport 證明（設定的關係見 [configuration.md](configuration.md) 5.2）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
+
+1. 存放區同第 5 節第 1 步。網址在部署前就能算出：`https://diw-compute-<專案編號>.<區域>.run.app`。
+2. `keygen /out/federation.pem https://<網址> federation` 產生聯盟金鑰，記下印出的指紋。`server.conf`：
+   ```
+   DIW_PUBLIC_URL=https://diw-compute-<專案編號>.<區域>.run.app
+   DIW_FEATURES=federation,zkpassport
+   DIW_ZKPASSPORT_TOKEN_SHA256=<權杖的 SHA-256>
+   DIW_FEDERATION_AUTHORITY_HINTS=https://<小主機>
+   DIW_FEDERATION_SHARE=zkpassport
+   ```
+   再以第 5 節第 4 步的寫法加上一行 `DIW_FEDERATION_KEY_PEM=`（來源換成 `federation.pem`）。
+3. 建立專用服務帳號 `gcloud iam service-accounts create diw-compute-run`，依第 5 節第 5 步建立 secret，只授權這個服務帳號讀取。
+4. 換掉 `compute.yaml` 的 `PROJECT` 與 `REGION`，以 `gcloud run services replace` 部署並開放 `allUsers` 呼叫。檢查 `/info` 的 `zkpassport.available` 為 `true`；不要從外部檢查 `/healthz`。
+5. 小主機：`diw-server federation-enroll https://<網址>`，指紋與第 2 步相同後，把輸出加進 `federation_subordinates_file`；設 `DIW_FEDERATION_FORWARD=zkpassport` 與 `DIW_ZKPASSPORT_TOKEN_SHA256`（錢包使用的權杖，不可與 zkTLS 相同），`DIW_FEATURES` 不加 `zkpassport`，重新啟動。
+6. 對小主機送空的工作，回 `invalid_request` 表示已轉到 Cloud Run：
+   ```sh
+   curl -X POST https://<小主機>/zkpassport/v1/jobs -H "Authorization: Bearer <權杖>" -H 'Content-Type: application/json' -d '{}'
+   ```
+
+費用與注意：
+
+- 從執行個體啟動計費到關閉，最後一個請求之後的閒置時間（最多約 15 分鐘）也算。以 2026 年 12 月的[價格](https://cloud.google.com/run/pricing)，4 vCPU、8 GiB 每小時約 0.32 美元，每月約前 15 小時免費；`minScale` 設 1 約每月 230 美元。
+- 小主機的 `/info` 會向下級查詢能力（快取 10 分鐘），也會喚醒 Cloud Run。建議在 Google Cloud 計費頁替這個專案的 Cloud Run 建立「Spend cap enforcement」預算，超過就停止服務；一般預算只會通知。
+- 縮到 0 之後的第一次請求可能逾時（小主機讀取下級資料的上限是 3 秒，轉送是 10 秒），約一分鐘後重試。
+- 年齡查驗通常由手機驗證，小主機只轉送，不必移到 Cloud Run。要在服務端驗證時，才在 Cloud Run 加 `bonds-age` 與 `DIW_BONDS_AGE_VERIFY=true`；每次冷啟動會重新下載約 0.9 GB 的驗證金鑰。
 
 ## 6. 方式四：Cloudflare Containers（不需主機）
 

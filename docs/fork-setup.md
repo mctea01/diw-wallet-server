@@ -19,7 +19,7 @@
 | 項目 | 位置 | 說明 |
 |---|---|---|
 | 映像名稱 | 不必改 workflow | CI 推到 `ghcr.io/<你的帳號>/<repo 名稱>`（取自 `github.repository`） |
-| 部署檔引用的映像 | `compose.yaml` 的 `image`、`deploy/cloudflare/Dockerfile` 的 `FROM`、`deploy/cloudrun/service.yaml` 的 `IMAGE` | 改成自己的映像；不改就會拉上游的映像 |
+| 部署檔引用的映像 | `compose.yaml` 的 `image`、`deploy/cloudflare/Dockerfile` 的 `FROM`、`deploy/cloudrun/service.yaml` 的 `IMAGE`、`deploy/cloudrun/compute.yaml` 的 `image` | 改成自己的映像；不改就會拉上游的映像 |
 | Renovate 對映像的規則 | `renovate.json` 中的 `ghcr.io/mctea01/diw-wallet-server` | 改成自己的映像名稱 |
 | 錢包 submodule | `.gitmodules` 的 `url` | 只用上游的錢包時不必改。錢包也 fork 了，就指到自己的錢包 fork，再 `git submodule sync && git submodule update --init --remote`，提交 submodule 指標 |
 | README 與部署文件的網址與指令 | `README.md`、`docs/deploy.md` 中的 `ghcr.io/mctea01/...` 與 clone 網址 | 對外提供部署說明時一併改 |
