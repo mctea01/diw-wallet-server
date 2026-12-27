@@ -89,7 +89,12 @@ object ConfigKeys {
         "OpenID Federation (features=federation)" to listOf(
             ConfigKey("federation_entity_id", null, "Entity Identifier; defaults to public_url."),
             ConfigKey("federation_authority_hints", null, "Superior entities (intermediates or Trust Anchors), comma separated."),
+            ConfigKey("federation_trust_anchor_hints", null, "Trust Anchors this server trusts (trust_anchor_hints), comma separated; only with federation_authority_hints."),
             ConfigKey("federation_trust_marks", null, "Trust Mark JWTs issued to this server, comma separated."),
+            ConfigKey(
+                "federation_trust_mark_sources", null,
+                "Trust Marks this server fetches for itself from their issuers and renews, as pairs of the issuer's Entity Identifier and the Trust Mark type separated by a space, comma separated.",
+            ),
             ConfigKey("federation_organization_name", null, "organization_name in the federation_entity metadata; defaults to verifier_name."),
             ConfigKey("federation_key_file", null, "PEM file of the federation entity key; defaults to data_dir/federation.pem."),
             ConfigKey("federation_key_pem", null, "The federation key PEM inline (a platform secret); wins over the file.", secret = true),
@@ -100,6 +105,27 @@ object ConfigKeys {
             ConfigKey("federation_additional_key_pem", null, "Those keys inline (a platform secret), beside the file's.", secret = true),
             ConfigKey("federation_subordinates_file", null, "JSON file of subordinate entities; makes this server an intermediate or Trust Anchor (fetch and list endpoints)."),
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
+            ConfigKey(
+                "federation_trust_marks_file", null,
+                "JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/configuration.md 5.3); serves the Trust Mark, status and list endpoints.",
+            ),
+            ConfigKey("federation_historical_keys_file", null, "JSON file of keys this server no longer signs with (diw-server federation-retire prints an entry); serves the historical keys endpoint."),
+            ConfigKey(
+                "federation_anchors_file", null,
+                "JSON file of Trust Anchors (diw-server federation-enroll prints an entry) for federation_resolve, federation_trust_chain and clients that are not subordinates; a server without superiors is one of its own.",
+            ),
+            ConfigKey("federation_trust_chain", "false", "true: requests of the web verifier signed as openid_federation, and resolve responses, carry this server's Trust Chain, so a wallet need not fetch it."),
+            ConfigKey("federation_resolve", "false", "true: serves the resolve endpoint, where anyone may have an entity resolved to this server or an anchor of federation_anchors_file."),
+            ConfigKey("federation_resolve_per_address", "60", "Entities resolved for one client address per hour; repeated questions within a few minutes do not count."),
+            ConfigKey("federation_resolve_total", "1000", "Entities resolved in all per hour."),
+            ConfigKey(
+                "federation_client_auth", null,
+                "Federation endpoints where clients may authenticate (private_key_jwt): fetch, list, resolve, trust_mark, trust_mark_status, trust_mark_list, historical_keys.",
+            ),
+            ConfigKey(
+                "federation_client_auth_required", null,
+                "Those where clients must. Wallets do not authenticate: with fetch here, none can verify a Trust Chain through this server, and with trust_mark_status none can check its Trust Marks.",
+            ),
             ConfigKey(
                 "federation_forward", null,
                 "Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them (the least busy first), then the superiors. A feature also enabled here is answered as federation_forward_order says.",

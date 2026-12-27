@@ -79,7 +79,11 @@ class KeyJwsSigner(private val key: AsymmetricKey, override val clientId: String
  * this process; the other clients keep a new key for each session.
  */
 class FederatedClient private constructor(val clientId: String, val metadata: JsonObject, val encryptionKey: EcPrivateKey, private val key: EcPrivateKey, private val kid: String) {
-    fun signer(): JwsSigner = KeyJwsSigner(AsymmetricKey.AnonymousExplicit(key, Algorithm.ES256), clientId, mapOf("kid" to JsonPrimitive(kid)))
+    /** Signs as the federation entity, with its Trust [chain] in the header when there is one. */
+    fun signer(chain: List<String>?): JwsSigner = KeyJwsSigner(
+        AsymmetricKey.AnonymousExplicit(key, Algorithm.ES256), clientId,
+        mapOf("kid" to JsonPrimitive(kid)) + (chain?.let { c -> mapOf("trust_chain" to JsonArray(c.map { JsonPrimitive(it) })) }.orEmpty()),
+    )
 
     companion object {
         const val PREFIX = "openid_federation"
@@ -433,6 +437,8 @@ class StandardVerifier(
     private val verifier: PresentationVerifier,
     /** The openid_federation client; null outside a federation. */
     val federated: FederatedClient? = null,
+    /** This server's Trust Chain for the requests [federated] signs; null when they go without. */
+    private val trustChain: suspend () -> List<String>? = { null },
 ) {
     /** The client identifiers this server can present a request as, the default first. */
     val prefixes: List<String> = StandardAsk.PREFIXES.filter { it != FederatedClient.PREFIX || federated != null }
@@ -481,10 +487,10 @@ class StandardVerifier(
 
     val x509HashClientId: String get() = x509HashClientId(x509.chain.first().encoded.toByteArray())
 
-    fun signer(prefix: String): JwsSigner = when (prefix) {
+    suspend fun signer(prefix: String): JwsSigner = when (prefix) {
         "decentralized_identifier" -> DidJwsSigner(AsymmetricKey.AnonymousExplicit(did.key, Algorithm.ES256), did.did, DidKeys.verificationMethod(did.did))
         "x509_hash" -> KeyJwsSigner(x509.key, x509HashClientId, x5c())
-        FederatedClient.PREFIX -> requireNotNull(federated) { "openid_federation needs the federation feature" }.signer()
+        FederatedClient.PREFIX -> requireNotNull(federated) { "openid_federation needs the federation feature" }.signer(trustChain())
         else -> KeyJwsSigner(x509.key, "x509_san_dns:$host", x5c())
     }
 

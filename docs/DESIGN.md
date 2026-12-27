@@ -313,11 +313,17 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 依 OpenID Federation 1.0：`/.well-known/openid-federation` 回應以聯盟金鑰（P-256，ES256）簽署的 Entity Configuration（`typ` 為 `entity-statement+jwt`），效期 `federation_lifetime_hours`（預設 24 小時）。
 - 中繼資料：`federation_entity`（`organization_name`、`homepage_uri`，當上級時加 `federation_fetch_endpoint` 與 `federation_list_endpoint`）與自訂實體類型 `diw_wallet_server`（`signing_root_sha256`、`verifier_did`、`features`、`settings_sha256`）；啟用 `verifier` 時另有標準的 `openid_credential_verifier`（`client_name`、`vp_formats_supported`、`jwks`：查驗端 DID 金鑰、X.509 葉憑證金鑰與加密金鑰）。`authority_hints` 與 `trust_marks` 由設定提供。
 - 聯盟金鑰與簽章金鑰分開：`federation_key_pem`、`federation_key_file`（預設 `data_dir/federation.pem`），或依 `signing_generate` 自動產生；`diw-server federation-jwks` 印出公鑰交給上級。
-- 更換金鑰（規格 11.2）：`federation_additional_key_file`／`_pem` 的金鑰與簽章金鑰一起公布在 `jwks`，但不簽章；只讀公鑰。先公布新金鑰、再對調、最後移除舊金鑰，步驟見 [configuration.md](configuration.md) 第 5 節。錢包只採用由已確認的金鑰簽署的 Entity Configuration 所列的金鑰。
+- 更換金鑰（規格 11.2）：`federation_additional_key_file`／`_pem` 的金鑰與簽章金鑰一起公布在 `jwks`，但不簽章；只讀公鑰。先公布新金鑰、再對調、最後移除舊金鑰，步驟見 [configuration.md](configuration.md) 第 5 節。錢包只考慮由已確認的金鑰簽署的 Entity Configuration 所列的金鑰，採用新金鑰與移除舊金鑰都經使用者確認。
 - 網頁查驗端的信任：錢包收到 X.509 或 DID 請求而其他信任來源都不認得時，解析回應網址（Digital Credentials API 為頁面來源）所屬實體的 `openid_credential_verifier`，請求由其中一把金鑰簽署才採用聯盟的信任與名稱；憑證自稱的組織名稱不採用。以 `openid_federation:<entity id>` 出示時，OpenID4VP 1.0 第 5.9.3 節規定忽略 `client_metadata`，回應要加密給聯盟中繼資料的金鑰，所以這種識別共用一把每次啟動產生的加密金鑰；其他識別照舊每個工作階段一把。
-- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依一個或多個 `entity_type` 過濾；`trust_marked`、`trust_mark_type`、`intermediate` 沒有資料可判斷，依規格回 400 `unsupported_parameter`）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
+- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依一個或多個 `entity_type` 過濾；`trust_marked`、`trust_mark_type` 要有 Trust Mark 檔，`intermediate` 要每個下級都有註記，沒有資料可判斷時依規格回 400 `unsupported_parameter`）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
 - 錢包端的解析沿用 `core` 的 `FederationResolver`（與 OpenID4VP 的 `openid_federation:` 查驗方相同）；測試以兩台服務端（下級與 Trust Anchor）互相解析。
 - `diw_wallet_server` 另有 `shared_features`：這台服務端替聯盟成員回應的功能（`federation_share`）。
+
+- 選用部分（設定與檔案格式見 [configuration.md](configuration.md) 5.3），沒有設定就不公布也不提供：
+  - Trust Mark（`FederationTrustMarks.kt`）：每次要求都重新簽署，不保存；狀態只看設定檔目前的內容，所以撤銷立即生效，刪除等同撤銷。`exp` 一定存在。狀態端點接受現用、並存與歷史金鑰的簽章，歷史金鑰標示外洩時除外；不是自己核發的回 404。
+  - 對外查詢（`FederationLookup.kt`）：resolve 端點、`trust_chain` 標頭、非下級用戶端的金鑰與自己的 Trust Mark。resolve 端點任何人都能呼叫，會連線到呼叫者指定的網址，因此每次查詢最多 40 個請求、20 秒，不跟隨重新導向，只連公開位址（設定中寫明的上級、下級、錨點與核發者例外），答案保留 5 分鐘、錯誤 1 分鐘。問到自己時直接在程式內回答，不繞回公開網址。自己不再轉問其他解析者，避免互相詢問。
+  - Trust Mark 由背景取得，Entity Configuration 從不等待其他實體，兩台互相核發也不會卡住；取不到時沿用到期前的標記，每分鐘重試。
+  - 用戶端驗證（`FederationClients.kt`）：`aud` 只能是自己的 Entity Identifier，效期不超過 10 分鐘，`jti` 只能用一次，其他型別的 JWT（例如 Entity Statement）不接受。驗證過的用戶端取得的 resolve 回應以它為 `aud`。
 
 ### 4.2 聯盟內的請求代理
 

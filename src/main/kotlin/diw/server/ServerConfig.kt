@@ -200,7 +200,9 @@ data class ServerConfig(
             "twfido_per_id" to twFido.perId.toString(),
             "federation_entity_id" to federationEntityId,
             "federation_authority_hints" to federation.authorityHints.joinToString(",").ifEmpty { null },
+            "federation_trust_anchor_hints" to federation.trustAnchorHints.joinToString(",").ifEmpty { null },
             "federation_trust_marks" to federation.trustMarks.joinToString(",").ifEmpty { null },
+            "federation_trust_mark_sources" to federation.trustMarkSources.joinToString(",") { "${it.issuer} ${it.type}" }.ifEmpty { null },
             "federation_organization_name" to (federation.organizationName ?: verifierName),
             "federation_key_file" to federation.keyFile?.path,
             "federation_key_pem" to secret(federation.keyPem),
@@ -208,6 +210,15 @@ data class ServerConfig(
             "federation_additional_key_pem" to secret(federation.additionalKeyPem),
             "federation_subordinates_file" to federation.subordinatesFile?.path,
             "federation_lifetime_hours" to federation.lifetimeHours.toString(),
+            "federation_trust_marks_file" to federation.trustMarksFile?.path,
+            "federation_historical_keys_file" to federation.historicalKeysFile?.path,
+            "federation_anchors_file" to federation.anchorsFile?.path,
+            "federation_trust_chain" to federation.trustChain.toString(),
+            "federation_resolve" to federation.resolve.toString(),
+            "federation_resolve_per_address" to federation.resolvePerAddress.toString(),
+            "federation_resolve_total" to federation.resolveTotal.toString(),
+            "federation_client_auth" to federation.clientAuth.sorted().joinToString(",").ifEmpty { null },
+            "federation_client_auth_required" to federation.clientAuthRequired.sorted().joinToString(",").ifEmpty { null },
             "federation_forward" to federation.forward.sorted().joinToString(",").ifEmpty { null },
             "federation_forward_anchors" to federation.forwardAnchors.joinToString(",").ifEmpty { null },
             "federation_share" to federation.share.sorted().joinToString(",").ifEmpty { null },
@@ -274,6 +285,7 @@ data class ServerConfig(
         const val SECRET_SET = "<set>"
         val KEYS: Set<String> get() = ConfigKeys.names
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
+        private val WHITESPACE = Regex("\\s+")
         private val SETTING_NAME = Regex("^[a-z][a-z0-9_]{0,47}$")
         private val KEY_ID = Regex("^[0-9A-Za-z._-]{1,32}$")
 
@@ -456,6 +468,12 @@ data class ServerConfig(
             val federation = FederationSettings(
                 entityId = str("federation_entity_id")?.let { httpsUrl("federation_entity_id", it) },
                 authorityHints = list("federation_authority_hints").map { httpsUrl("federation_authority_hints", it) },
+                trustAnchorHints = list("federation_trust_anchor_hints").map { httpsUrl("federation_trust_anchor_hints", it) },
+                trustMarkSources = list("federation_trust_mark_sources").map { entry ->
+                    val parts = entry.split(WHITESPACE)
+                    require(parts.size == 2) { "federation_trust_mark_sources must list pairs of an issuer and a Trust Mark type, separated by a space" }
+                    TrustMarkSource(httpsUrl("federation_trust_mark_sources", parts[0]), parts[1])
+                },
                 trustMarks = list("federation_trust_marks").onEach {
                     require(it.count { c -> c == '.' } == 2) { "federation_trust_marks must list compact JWTs" }
                 },
@@ -466,6 +484,15 @@ data class ServerConfig(
                 additionalKeyPem = str("federation_additional_key_pem")?.replace("\\n", "\n"),
                 subordinatesFile = str("federation_subordinates_file")?.let { File(it) },
                 lifetimeHours = int("federation_lifetime_hours", 24, 1..8760),
+                trustMarksFile = str("federation_trust_marks_file")?.let { File(it) },
+                historicalKeysFile = str("federation_historical_keys_file")?.let { File(it) },
+                anchorsFile = str("federation_anchors_file")?.let { File(it) },
+                trustChain = bool("federation_trust_chain", false),
+                resolve = bool("federation_resolve", false),
+                resolvePerAddress = int("federation_resolve_per_address", 60, 1..100_000),
+                resolveTotal = int("federation_resolve_total", 1000, 1..1_000_000),
+                clientAuth = list("federation_client_auth").toSet(),
+                clientAuthRequired = list("federation_client_auth_required").toSet(),
                 forward = list("federation_forward").toSet(),
                 forwardAnchors = list("federation_forward_anchors").map { httpsUrl("federation_forward_anchors", it) },
                 share = list("federation_share").toSet(),
@@ -477,8 +504,19 @@ data class ServerConfig(
                 require(unknown.isEmpty()) { "$key lists ${unknown.joinToString()}; only ${FORWARDABLE_FEATURES.joinToString()} can be forwarded" }
                 require(names.isEmpty() || FEATURE_FEDERATION in features) { "$key needs the federation feature" }
             }
+            for ((key, names) in listOf("federation_client_auth" to federation.clientAuth, "federation_client_auth_required" to federation.clientAuthRequired)) {
+                val unknown = names.filter { FederationEndpoint.of(it) == null }
+                require(unknown.isEmpty()) { "$key lists ${unknown.joinToString()}; the endpoints are ${FederationEndpoint.entries.joinToString { it.id }}" }
+            }
             if (FEATURE_FEDERATION in features) {
-                federation.subordinatesFile?.let { require(it.isFile) { "federation_subordinates_file not found: ${it.path}" } }
+                for ((key, file) in listOf(
+                    "federation_subordinates_file" to federation.subordinatesFile, "federation_trust_marks_file" to federation.trustMarksFile,
+                    "federation_historical_keys_file" to federation.historicalKeysFile, "federation_anchors_file" to federation.anchorsFile,
+                )) if (file != null) require(file.isFile) { "$key not found: ${file.path}" }
+                require(federation.trustAnchorHints.isEmpty() || federation.authorityHints.isNotEmpty()) { "federation_trust_anchor_hints needs federation_authority_hints" }
+                for ((key, enabled) in listOf("federation_resolve" to federation.resolve, "federation_trust_chain" to federation.trustChain)) {
+                    require(!enabled || federation.authorityHints.isEmpty() || federation.anchorsFile != null) { "$key needs federation_anchors_file, the keys of the Trust Anchor above this server" }
+                }
                 require(federation.forward.isEmpty() || federation.anchors.isNotEmpty() || federation.subordinatesFile != null) {
                     "federation_forward needs superiors (federation_forward_anchors or federation_authority_hints) or subordinates (federation_subordinates_file)"
                 }
@@ -578,6 +616,9 @@ data class ServerConfig(
     }
 }
 
+/** An entity that issues this server a Trust Mark of [type]. */
+data class TrustMarkSource(val issuer: String, val type: String)
+
 /** OpenID Federation 1.0 settings: this server's place in a federation, and its subordinates when it is a superior. */
 data class FederationSettings(
     val entityId: String? = null,
@@ -591,6 +632,24 @@ data class FederationSettings(
     val additionalKeyPem: String? = null,
     val subordinatesFile: File? = null,
     val lifetimeHours: Int = 24,
+    /** The Trust Anchors this server trusts, named for others (trust_anchor_hints). */
+    val trustAnchorHints: List<String> = emptyList(),
+    /** Trust Marks this server fetches for itself and keeps current. */
+    val trustMarkSources: List<TrustMarkSource> = emptyList(),
+    /** The Trust Marks this server issues ([TrustMarkRegistry]). */
+    val trustMarksFile: File? = null,
+    val historicalKeysFile: File? = null,
+    /** Trust Anchors this server resolves chains to, for [resolve], [trustChain] and clients that authenticate. */
+    val anchorsFile: File? = null,
+    /** Whether requests signed as this federation entity carry its Trust Chain. */
+    val trustChain: Boolean = false,
+    /** Whether others may have entities resolved here. */
+    val resolve: Boolean = false,
+    val resolvePerAddress: Int = 60,
+    val resolveTotal: Int = 1000,
+    /** Endpoints ([FederationEndpoint.id]) where clients may authenticate, and those where they must. */
+    val clientAuth: Set<String> = emptySet(),
+    val clientAuthRequired: Set<String> = emptySet(),
     /** Features answered through the superiors first (DESIGN 4.2); here only when none answers. */
     val forward: Set<String> = emptySet(),
     /** Superiors tried in order for [forward]; empty uses [authorityHints]. */

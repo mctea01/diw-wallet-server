@@ -66,17 +66,17 @@
 2. 設定 `DIW_FEDERATION_AUTHORITY_HINTS` 為上級（Trust Anchor 或 Intermediate）的 Entity Identifier；上級核發的 Trust Mark 放進 `DIW_FEDERATION_TRUST_MARKS`。
 3. 把 `diw-server federation-jwks` 印出的公鑰交給上級登錄。
 4. 自己當上級：準備 `federation_subordinates_file`（JSON：`{"subordinates":[{"entity_id":..., "jwks":{...}, "entity_types":[...]}]}`），每個下級可用 `diw-server federation-enroll <entity_id>` 讀取並檢查其 Entity Configuration，印出要加入的項目；加入前請和下級的業者比對金鑰指紋。檔案修改後不必重啟。項目可加 `constraints` 限制下級（例如 `{"max_path_length":0,"allowed_entity_types":["diw_wallet_server","openid_credential_verifier"]}`）；`allowed_entity_types` 要含 `openid_credential_verifier`，否則錢包不會經聯盟信任下級的網頁查驗端。
-5. 在錢包「信任錨點」頁的「OpenID Federation 信任錨點」加入 Trust Anchor 後，加入這台服務端時，錢包會解析信任鏈，確認聯盟登錄的根憑證指紋與網頁查驗端 DID 和服務端回報的相同，就不必逐字比對；不同時拒絕信任。加入的服務端本身就是 Trust Anchor 時也一樣，以加入錨點時確認過的金鑰驗證。
+5. 錢包加入這台服務端時，確認視窗會一併列出聯盟的 Trust Anchor 與金鑰指紋，使用者勾選即可同時信任聯盟；也可以先在「信任錨點」頁的「OpenID Federation 信任錨點」加入 Trust Anchor。已信任 Trust Anchor 時，錢包會解析信任鏈，確認聯盟登錄的根憑證指紋與網頁查驗端 DID 和服務端回報的相同，就不必逐字比對；不同時拒絕信任。加入的服務端本身就是 Trust Anchor 時也一樣，以加入錨點時確認過的金鑰驗證。
 6. 同時啟用 `verifier` 時，網頁查驗端 `/verify` 的金鑰也經聯盟公布（實體類型 `openid_credential_verifier`），不需要另外設定：信任該 Trust Anchor 的錢包收到這台的請求時（X.509、DID、數位憑證皮夾格式與瀏覽器 Digital Credentials API 都適用），沿聯盟確認簽署請求的金鑰，並顯示聯盟中的名稱（`DIW_VERIFIER_NAME`）。頁面的「查驗端識別」另有 `openid_federation`，直接以聯盟身分出示，只有支援 OpenID Federation 且信任該錨點的錢包能接受，所以不是預設。`DIW_FEDERATION_ENTITY_ID` 要和 `DIW_PUBLIC_URL` 相同（預設就是），錢包才找得到。
 
 更換聯盟金鑰（不必讓錢包重新加入）：
 
 1. `diw-server keygen <新檔案> <對外網址> federation` 產生新金鑰，`DIW_FEDERATION_ADDITIONAL_KEY_FILE` 指向新檔案（不保存磁碟的平台把內容放進 `DIW_FEDERATION_ADDITIONAL_KEY_PEM`），重新啟動。這時仍以舊金鑰簽署，但兩把都公布。
 2. 這台有上級時，請上級重新執行 `federation-enroll`，以印出的兩把金鑰取代下級檔案中的 `jwks`。
-3. 等錢包取得新金鑰。這台是 Trust Anchor 時，錢包每次沿聯盟確認就會讀到新金鑰，因為由已確認的舊金鑰簽署，會自動採用；這段期間沒有用到聯盟的錢包之後要重新加入錨點，所以建議保留數週。這台只是下級時，等上級聲明的效期（預設 24 小時）過去即可。
-4. 對調：新金鑰改放 `DIW_FEDERATION_KEY_FILE`（或 `_PEM`），舊金鑰改放 `DIW_FEDERATION_ADDITIONAL_KEY_FILE`（或 `_PEM`，只放公鑰即可），重新啟動。再等一段效期後移除舊金鑰，並請上級更新登錄。
+3. 等錢包取得新金鑰。這台是 Trust Anchor 時，錢包開啟時每天檢查一次（沿聯盟確認時也會讀到），新金鑰由已確認的舊金鑰簽署，錢包會跳出彈窗請使用者確認後採用；這段期間沒有開啟或沒有確認的錢包，之後要重新比對指紋加入錨點，所以建議保留數週。這台只是下級時，等上級聲明的效期（預設 24 小時）過去即可。
+4. 對調：新金鑰改放 `DIW_FEDERATION_KEY_FILE`（或 `_PEM`），舊金鑰改放 `DIW_FEDERATION_ADDITIONAL_KEY_FILE`（或 `_PEM`，只放公鑰即可），重新啟動。再等一段效期後移除舊金鑰，並請上級更新登錄；錢包發現舊金鑰不再公布時，也會請使用者確認是否移除。設了歷史金鑰檔時，用 `federation-retire` 把舊金鑰加進去（5.3）。
 
-金鑰外洩時不要用這個流程：直接換成新金鑰，請上級更新登錄；若是 Trust Anchor 的金鑰，請使用者移除錨點後以新指紋重新加入。
+金鑰外洩時不要用這個流程：直接換成新金鑰，請上級更新登錄；若是 Trust Anchor 的金鑰，請使用者移除錨點後以新指紋重新加入。用 `federation-retire <金鑰檔> compromised` 登錄到歷史金鑰檔（5.3）後，還認得這台其他金鑰的錢包會在移除舊金鑰的彈窗標示外洩。
 
 聯盟只決定錢包信不信任某台服務端，與 Play Integrity、OPRF 等功能誰能使用無關（見第 6 節）。
 
@@ -117,7 +117,7 @@
 5. 輕量主機（原本的 `server.conf`）：`DIW_FEATURES` 加 `federation`，設 `DIW_FEDERATION_AUTHORITY_HINTS=https://diw.example.org`，重新啟動。
 6. 登錄下級：在 VPS 上執行 `DIW_CONFIG=/etc/diw-server/anchor.conf /opt/diw-server/bin/diw-server federation-enroll https://lite.example.org`，確認印出的指紋與 `diw-server federation-jwks`（輕量主機的設定）的金鑰相同，把輸出的項目加進 `subordinates.json` 的陣列。不必重新啟動。
 7. 錢包：在「OpenID Federation 信任錨點」加入 `https://diw.example.org`，與 `diw-server federation-enroll https://diw.example.org` 印出的指紋比對後加入。之後加入輕量主機時，錢包會沿聯盟確認，不必逐字比對根憑證指紋。
-8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失時，每個錢包都要重新加入 Trust Anchor；要更換金鑰時照第 5 節的步驟，錢包會自動採用新金鑰。
+8. 備份 `/var/lib/diw-anchor/federation.pem` 與 `subordinates.json`。金鑰遺失時，每個錢包都要重新加入 Trust Anchor；要更換金鑰時照第 5 節的步驟，錢包會請使用者確認後採用新金鑰。
 
 另一種做法是 VPS 一直當 `diw.example.org`：把輕量主機的設定直接改成這個網址並加上 `DIW_FEDERATION_SUBORDINATES_FILE`，同一個執行個體就是 Trust Anchor，不必另開 `diw-anchor`；全功能服務改當下級，替 VPS 做跑不動的運算（見 5.2）。
 
@@ -151,6 +151,42 @@ Play Integrity 與 OPRF 也可以這樣轉。另外還有：
 服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。轉送經過的成員看得到請求與結果（zkPassport 證明工作包含 SOD 與 DG1），看不到錢包的位址；只和自己信任的服務端組成聯盟。
 
 不想讓 Trust Anchor 跟著某台服務端，也可以用一個專給聯盟的網域（例如 `federation.example.org`）長期放在常駐主機上，全功能服務端與輕量主機都當它的下級。
+
+### 5.3 選用功能
+
+以下是 OpenID Federation 1.0 的選用部分，預設都關閉，一般聯盟不需要。每個端點啟用後才會出現在 `federation_entity` 中繼資料。三個 JSON 檔修改後不必重啟；改壞時沿用上一份正確內容並在 log 警告，啟動時就有錯則不會啟動。
+
+**核發 Trust Mark**（規格第 7 節、8.4 到 8.6）：`DIW_FEDERATION_TRUST_MARKS_FILE` 指向：
+
+```json
+{
+  "types": {
+    "https://diw.example.org/marks/member": {"ref": "https://diw.example.org/rules", "lifetime_hours": 720}
+  },
+  "issued": [
+    {"trust_mark_type": "https://diw.example.org/marks/member", "entity_id": "https://run.example.org"}
+  ]
+}
+```
+
+- `types` 是這台核發的種類，每種可加 `logo_uri`、`ref`、`lifetime_hours`（預設 720）與 `delegation`；`issued` 是發給誰，可加 `"revoked": true` 撤銷，或 `expires_at` 提早到期。撤銷或刪除項目後，已發出的標記在狀態端點立即變成 `revoked`。發給自己的標記會自動放進自己的 Entity Configuration。
+- 端點：`/federation/trust-mark`（取得標記）、`/federation/trust-mark-status`（查狀態）、`/federation/trust-marked`（列出持有者）；`/federation/list` 也能用 `trust_marked`、`trust_mark_type` 篩選。
+- 這台是 Trust Anchor 時，自己核發的種類會自動列入 `trust_mark_issuers`。要授權其他核發者時，在檔案加 `"trust_mark_issuers": {"<種類>": ["<entity id>"]}`（空陣列代表任何人）；種類屬於其他單位時加 `"trust_mark_owners": {"<種類>": {"sub": "<擁有者>", "jwks": {...}}}`，核發者要有擁有者的委派：擁有者執行 `diw-server federation-delegate <種類> <核發者 entity id> [天數]`，核發者把輸出放進該種類的 `delegation`。
+- 持有者可以把標記寫在 `DIW_FEDERATION_TRUST_MARKS`，或設 `DIW_FEDERATION_TRUST_MARK_SOURCES=https://diw.example.org https://diw.example.org/marks/member`（核發者與種類以空白分開，多組以逗號分開），由服務端自動取得並在到期前更新。
+
+**Resolve 端點**（8.3）：`DIW_FEDERATION_RESOLVE=true` 讓別人請這台解析某個實體，回應含信任鏈、套用政策後的中繼資料與驗證過的 Trust Mark。錢包在中間實體或查驗端暫時連不上時會問錨點的這個端點，取回的信任鏈仍由錢包自己驗證。這個端點會應陌生人的要求連線到外部網址，所以只連公開的 HTTPS 位址，並以 `DIW_FEDERATION_RESOLVE_PER_ADDRESS`（每位址每小時 60）與 `DIW_FEDERATION_RESOLVE_TOTAL`（合計 1000）限制。
+
+**信任鏈標頭**（4.3）：`DIW_FEDERATION_TRUST_CHAIN=true` 時，網頁查驗端以 `openid_federation` 出示的請求附上這台的信任鏈，錢包不必再連線到聯盟。
+
+這台有上級時，以上兩項都需要 `DIW_FEDERATION_ANCHORS_FILE`：`{"anchors": [<diw-server federation-enroll <Trust Anchor> 印出的項目>]}`，加入前請比對指紋。沒有上級時自己就是錨點，不必設定。
+
+**歷史金鑰**（8.7）：`DIW_FEDERATION_HISTORICAL_KEYS_FILE` 指向 `{"keys": [...]}`，每把停用的金鑰用 `diw-server federation-retire <金鑰檔> [unspecified|compromised|superseded]` 印出項目（只含公鑰；不寫原因代表正常到期）。端點是 `/federation/historical-keys`。標示 `compromised` 的金鑰簽過的 Trust Mark 一律視為無效。
+
+**端點用戶端驗證**（8.8）：`DIW_FEDERATION_CLIENT_AUTH` 列出可以驗證身分的端點，`DIW_FEDERATION_CLIENT_AUTH_REQUIRED` 列出必須驗證的端點，名稱為 `fetch`、`list`、`resolve`、`trust_mark`、`trust_mark_status`、`trust_mark_list`、`historical_keys`。方法是 `private_key_jwt`，以下級的聯盟金鑰，或能沿信任鏈到 `DIW_FEDERATION_ANCHORS_FILE` 錨點的實體的聯盟金鑰簽署。錢包不驗證身分，所以不要把 `fetch` 設為必須，否則沒有錢包能確認經過這台的信任鏈；`trust_mark_status` 設為必須時，錢包查不到標記狀態。
+
+**`trust_anchor_hints`**（3.1.2）：`DIW_FEDERATION_TRUST_ANCHOR_HINTS` 列出這台信任的 Trust Anchor，只有有上級的實體能設。
+
+`federation-enroll` 會標出下級是否為中間實體（`intermediate`）；下級檔案的每個項目都有這個欄位時，`/federation/list` 才支援 `intermediate` 篩選。規格第 12 節的 OpenID Connect 用戶端登錄不適用：這台服務端與錢包都不是 OpenID Provider 或 Relying Party。
 
 ## 6. 讓其他人的錢包使用 Play Integrity
 

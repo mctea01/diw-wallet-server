@@ -379,7 +379,8 @@ class Server(
         }
         StandardVerifier(config.publicUrl, config.verifier, x509, identity,
             VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf),
-            federation?.let { runBlocking { FederatedClient.of(it.entityId, config.verifierName, identity, x509) } })
+            federation?.let { runBlocking { FederatedClient.of(it.entityId, config.verifierName, identity, x509) } },
+            trustChain = { if (config.federation.trustChain) federation?.lookup?.ownChain() else null })
     }
 
     /**
@@ -600,7 +601,8 @@ fun Application.module(server: Server) {
 }
 
 private const val USAGE = "usage: diw-server [keygen <file> <public_url> [verifier|federation] | hash-token | oprf-keygen | native-check | crypto-check | " +
-    "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | prover [--port <port>] [--address <ip>]]"
+    "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | " +
+    "federation-retire <pem file> [reason] | federation-delegate <trust mark type> <issuer entity id> [days] | prover [--port <port>] [--address <ip>]]"
 
 internal fun fail(message: String): Nothing {
     System.err.println("diw-server: $message")
@@ -631,7 +633,12 @@ private fun loadConfig(): ServerConfig = try {
  *   and comments ([ConfigUpgrade.command]);
  * - `federation-jwks` prints this server's federation keys, for the superior that enrols it;
  * - `federation-enroll <entity_id>` fetches and checks a subordinate's Entity Configuration and prints the entry to
- *   add to federation_subordinates_file after comparing the key thumbprints with its operator;
+ *   add to federation_subordinates_file (or, for a Trust Anchor, federation_anchors_file) after comparing the key
+ *   thumbprints with its operator;
+ * - `federation-retire <pem file> [reason]` prints the federation_historical_keys_file entry of a key that no longer
+ *   signs, revoked when a reason (unspecified, compromised, superseded) is given;
+ * - `federation-delegate <trust mark type> <issuer entity id> [days]` prints this server's delegation to an issuer of
+ *   a Trust Mark this server owns;
  * - `prover` runs a temporary zkPassport prover for wallets on this network, paired by a one-time QR code
  *   (DESIGN 3.10, ProverCommand.kt).
  */
@@ -732,12 +739,27 @@ private fun command(args: Array<String>): Boolean {
                 System.err.println("Entity Configuration of $id verified with its own keys; compare these thumbprints with its operator:")
                 ec.jwks.forEach { System.err.println("  " + diw.wallet.core.jose.jwkThumbprint(it)) }
                 val types = ec.metadata.keys.filter { it != "federation_entity" }
-                println(Federation.enrolment(id, ec.jwks, types))
+                println(Federation.enrolment(id, ec.jwks, types, intermediate = ec.fetchEndpoint != null))
             } catch (e: Exception) {
                 fail("cannot read the Entity Configuration of $id: ${e.message}")
             } finally {
                 http.close()
             }
+        }
+        "federation-retire" -> {
+            val file = args.getOrNull(1)?.let { File(it) } ?: fail(USAGE)
+            val reason = args.getOrNull(2)
+            if (reason != null && reason !in Federation.REVOCATION_REASONS) fail("the reason is one of ${Federation.REVOCATION_REASONS.joinToString()}")
+            val key = runCatching { Federation.publicKey(file.readText()) }.getOrElse { fail("cannot read a public key from ${file.path}: ${it.message}") }
+            println(runBlocking { Federation.retirement(key, kotlin.time.Clock.System.now().epochSeconds, reason) })
+        }
+        "federation-delegate" -> {
+            val type = args.getOrNull(1) ?: fail(USAGE)
+            val issuer = args.getOrNull(2)?.trimEnd('/') ?: fail(USAGE)
+            val days = args.getOrNull(3)?.let { d -> d.toLongOrNull()?.takeIf { it in 1..36_500 } ?: fail("days must be between 1 and 36500") }
+            val config = loadConfig()
+            val now = kotlin.time.Clock.System.now().epochSeconds
+            println(runBlocking { Federation.delegation(Federation.loadKey(config), config.federationEntityId, issuer, type, now, days?.let { now + it * 86_400 }) })
         }
         else -> fail(USAGE)
     }

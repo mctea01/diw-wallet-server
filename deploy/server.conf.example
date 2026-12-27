@@ -115,8 +115,12 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_ENTITY_ID=
 # Superior entities (intermediates or Trust Anchors), comma separated.
 # DIW_FEDERATION_AUTHORITY_HINTS=
+# Trust Anchors this server trusts (trust_anchor_hints), comma separated; only with federation_authority_hints.
+# DIW_FEDERATION_TRUST_ANCHOR_HINTS=
 # Trust Mark JWTs issued to this server, comma separated.
 # DIW_FEDERATION_TRUST_MARKS=
+# Trust Marks this server fetches for itself from their issuers and renews, as pairs of the issuer's Entity Identifier and the Trust Mark type separated by a space, comma separated.
+# DIW_FEDERATION_TRUST_MARK_SOURCES=
 # organization_name in the federation_entity metadata; defaults to verifier_name.
 # DIW_FEDERATION_ORGANIZATION_NAME=
 # PEM file of the federation entity key; defaults to data_dir/federation.pem.
@@ -131,6 +135,24 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_SUBORDINATES_FILE=
 # Validity of the statements this server signs. Default: 24.
 # DIW_FEDERATION_LIFETIME_HOURS=24
+# JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/configuration.md 5.3); serves the Trust Mark, status and list endpoints.
+# DIW_FEDERATION_TRUST_MARKS_FILE=
+# JSON file of keys this server no longer signs with (diw-server federation-retire prints an entry); serves the historical keys endpoint.
+# DIW_FEDERATION_HISTORICAL_KEYS_FILE=
+# JSON file of Trust Anchors (diw-server federation-enroll prints an entry) for federation_resolve, federation_trust_chain and clients that are not subordinates; a server without superiors is one of its own.
+# DIW_FEDERATION_ANCHORS_FILE=
+# true: requests of the web verifier signed as openid_federation, and resolve responses, carry this server's Trust Chain, so a wallet need not fetch it. Default: false.
+# DIW_FEDERATION_TRUST_CHAIN=false
+# true: serves the resolve endpoint, where anyone may have an entity resolved to this server or an anchor of federation_anchors_file. Default: false.
+# DIW_FEDERATION_RESOLVE=false
+# Entities resolved for one client address per hour; repeated questions within a few minutes do not count. Default: 60.
+# DIW_FEDERATION_RESOLVE_PER_ADDRESS=60
+# Entities resolved in all per hour. Default: 1000.
+# DIW_FEDERATION_RESOLVE_TOTAL=1000
+# Federation endpoints where clients may authenticate (private_key_jwt): fetch, list, resolve, trust_mark, trust_mark_status, trust_mark_list, historical_keys.
+# DIW_FEDERATION_CLIENT_AUTH=
+# Those where clients must. Wallets do not authenticate: with fetch here, none can verify a Trust Chain through this server, and with trust_mark_status none can check its Trust Marks.
+# DIW_FEDERATION_CLIENT_AUTH_REQUIRED=
 # Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them (the least busy first), then the superiors. A feature also enabled here is answered as federation_forward_order says.
 # DIW_FEDERATION_FORWARD=
 # Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor.

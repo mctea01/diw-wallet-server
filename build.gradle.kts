@@ -80,6 +80,7 @@ dependencies {
     testImplementation("diw-wallet:test-servers")
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.client.websockets)
+    testImplementation(libs.ktor.client.mock)
     // A self-signed holder certificate for the mobile citizen certificate stand-in.
     testImplementation(libs.bcpkix)
 }
