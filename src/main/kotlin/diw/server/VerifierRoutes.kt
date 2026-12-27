@@ -300,7 +300,7 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
         }
         val body = call.receiveLimited(StandardVerifier.DCQL_MAX_BYTES)?.let { StandardVerifier.parseJson(it) }
             ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "JSON body up to 16 KB required")
-        val ask = StandardAsk.parse(body, call.language(body.str("lang"))).getOrElse {
+        val ask = StandardAsk.parse(body, call.language(body.str("lang")), standard.prefixes).getOrElse {
             return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", it.message ?: "Malformed request")
         }
         val dcApi = body["mode"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } == "dcapi"

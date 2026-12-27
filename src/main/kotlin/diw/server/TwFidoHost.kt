@@ -43,7 +43,7 @@ data class TwFidoLimits(val maxSessions: Int = 16, val perAddress: Int = 4, val 
 
 /**
  * Mobile citizen certificate (TW FidO) signing with this server's SP account, so the SP key stays here instead of in
- * every app (DESIGN 9). The wallet sends the ID number, a hint and the bytes to sign; this host asks the Ministry of
+ * every app (DESIGN 3.7). The wallet sends the ID number, a hint and the bytes to sign; this host asks the Ministry of
  * the Interior's service, checks idp_checksum with the SP key and hands back the signature and certificate. The
  * wallet checks the signature against the certificate and the certificate against MOICA itself. ID numbers, hints,
  * signed bytes and results stay in memory only, are never logged, and are dropped a few minutes after expiry.

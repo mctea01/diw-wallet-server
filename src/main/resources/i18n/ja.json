@@ -59,6 +59,7 @@
   "prefix_san": "x509_san_dns（ドメイン証明書）",
   "prefix_hash": "x509_hash（証明書ハッシュ）",
   "prefix_did": "decentralized_identifier（DID）",
+  "prefix_federation": "openid_federation（フェデレーション）",
   "encrypt": "応答を暗号化（direct_post.jwt）",
   "purpose": "検証の目的",
   "purpose_default": "本人確認",
