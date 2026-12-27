@@ -118,6 +118,12 @@ class BondsAge(
         token != null && MessageDigest.isEqual(it.token.encodeToByteArray(), token.encodeToByteArray()) && Clock.System.now() <= it.deadline
     }
 
+    /** Ends [s]: it takes no answer any more and no longer counts as open; a holder still waiting is told so. */
+    fun cancel(s: Session) {
+        sessions.remove(s.id, s)
+        s.verdict.complete(failed("查驗方已取消"))
+    }
+
     /** The holder's POST: the HTTP status and verdict to answer with. */
     suspend fun respond(id: String, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
         val s = sessions[id]?.takeIf { Clock.System.now() <= it.deadline }
@@ -261,6 +267,12 @@ fun Route.bondsAgeRoutes(
             }
             verdict?.let { put("verdict", Json.parseToJsonElement(it.encode())) }
         })
+    }
+    post("/api/zkp/sessions/{id}/cancel") {
+        val s = service.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        service.cancel(s)
+        call.respondJson(buildJsonObject { put("state", "cancelled") })
     }
     post("/api/zkp/sessions/{id}/verdict") {
         val s = service.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])

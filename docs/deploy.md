@@ -182,7 +182,7 @@ DIW_FEATURES=relay,zktls,bonds-age,verifier,oid4vp,federation,zkpassport,zkpdf
 DIW_ZKTLS_TOKEN_SHA256=<與小主機相同的 SHA-256，錢包只要一個權杖>
 DIW_VERIFIER_ZK=true
 DIW_FEDERATION_FORWARD=play-integrity,oprf
-DIW_FEDERATION_SHARE=zkpassport,bonds-age
+DIW_FEDERATION_SHARE=zkpassport,bonds-age,zk-verify
 ```
 
 - 再各以 `keygen` 產生簽章金鑰與查驗端金鑰，照第 5 節第 4 步的寫法放進 `DIW_SIGNING_KEY_PEM` 與 `DIW_VERIFIER_KEY_PEM`；`DIW_FEDERATION_KEY_PEM` 不可更換，否則要重新登錄。

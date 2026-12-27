@@ -262,7 +262,9 @@ data class ServerConfig(
         const val FEATURE_OID4VP = "oid4vp"
         const val FEATURE_PLAY_INTEGRITY = "play-integrity"
         /** Features whose stateless endpoints federation members can answer for each other (DESIGN 4.2). */
-        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF, FEATURE_ZKPASSPORT, FEATURE_BONDS_AGE)
+        /** Verifying UltraHonk proofs for other members; it exists only in the federation settings, not in features. */
+        const val FEATURE_ZK_VERIFY = "zk-verify"
+        val FORWARDABLE_FEATURES = setOf(FEATURE_PLAY_INTEGRITY, FEATURE_OPRF, FEATURE_ZKPASSPORT, FEATURE_BONDS_AGE, FEATURE_ZK_VERIFY)
         val FEATURES = setOf(
             FEATURE_RELAY, FEATURE_BONDS_AGE, FEATURE_VERIFIER, FEATURE_ZKTLS, FEATURE_TWFIDO, FEATURE_FEDERATION, FEATURE_OPRF,
             FEATURE_ZKPASSPORT, FEATURE_ZKPDF, FEATURE_OID4VP, FEATURE_PLAY_INTEGRITY,

@@ -1,9 +1,10 @@
-# The temporary zkPassport prover (diw-server prover, DESIGN 3.10) for desktop systems: one jar for any system
-# with Java 21 or later, and a GraalVM native executable for each system. Every build carries the native proof
-# library with UltraHonk (zkpdf) and Barretenberg 5 (bb5) for old zkPassport circuits; the jar carries all four
-# platforms. On every system the jar and the executable start the prover and must answer /healthz, which needs the
-# library loaded. A v* tag attaches them to the release the ci workflow creates; the Stable release workflow starts
-# this workflow on the tag with workflow_dispatch when it pushed the tag with the workflow token.
+# The temporary prover (diw-server prover, DESIGN 3.10) for desktop systems: one jar for any system with Java 21 or
+# later, and a GraalVM native executable for each system. Every build carries the native proof library with UltraHonk
+# (zkpdf, for zkPassport and zkPDF proofs), Barretenberg 5 (bb5) for old zkPassport circuits and TLSNotary (tlsn, for
+# zkTLS queries); the jar carries all four platforms. On every system the jar and the executable start the prover and
+# must answer /healthz and list both backends in /info, which needs the library loaded. A v* tag attaches them to the
+# release the ci workflow creates; the Stable release workflow starts this workflow on the tag with workflow_dispatch
+# when it pushed the tag with the workflow token.
 name: prover
 
 on:
@@ -11,8 +12,10 @@ on:
     tags: ["v*"]
   pull_request:
     paths:
-      - src/main/kotlin/diw/server/ProverCommand.kt
+      - src/main/kotlin/diw/server/Prover*.kt
       - src/main/kotlin/diw/server/ZkPassport*.kt
+      - src/main/kotlin/diw/server/ZkPdfHost.kt
+      - src/main/kotlin/diw/server/ZkTlsHost.kt
       - src/main/resources/META-INF/native-image/**
       - build.gradle.kts
       - .github/workflows/prover.yml
@@ -24,7 +27,7 @@ permissions:
 env:
   LANG: C.UTF-8
   JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8
-  DIW_ZK_FEATURES: zkpdf,bb5
+  DIW_ZK_FEATURES: zkpdf,bb5,tlsn
 
 jobs:
   library:
@@ -242,7 +245,8 @@ jobs:
       - name: Smoke test helper
         run: |
           cat > smoke.sh <<'EOF'
-          # Starts the prover with the given command on port $1 and waits until /healthz answers 200 (UltraHonk loaded).
+          # Starts the prover with the given command on port $1 and waits until /healthz answers 200; /info must name both
+          # proof backends, UltraHonk and TLSNotary.
           port=$1; shift
           log=prover-$port.log
           DIW_DATA_DIR="prover-data-$port" "$@" prover --address 127.0.0.1 --port "$port" < /dev/null > "$log" 2>&1 &
@@ -253,8 +257,11 @@ jobs:
             if [ "$code" = 200 ]; then ok=1; break; fi
             sleep 1
           done
-          curl -sk "https://127.0.0.1:$port/info" || true
-          echo
+          info=$(curl -sk "https://127.0.0.1:$port/info" || true)
+          echo "$info"
+          for backend in noir_ultrahonk tlsn; do
+            case "$info" in *"\"$backend\""*) ;; *) echo "missing backend: $backend"; ok= ;; esac
+          done
           kill "$pid" 2> /dev/null || true
           # The log holds the one-time link and its QR code; leave both out even though the run ends here.
           if [ -z "$ok" ]; then grep -v -e 'diw-prover://' -e $'\033' "$log" | tail -40; exit 1; fi

@@ -157,6 +157,10 @@ class FederationTest {
             // A request with a signature of no member is refused before the route.
             val forged = http.get("$providerUrl/api/zkp/sessions/$id?token=$token") { header(Forwardable.HEADER, "a.b.c") }
             assertEquals(HttpStatusCode.Unauthorized, forged.status)
+
+            // Cancelling through the anchor ends the session at the subordinate.
+            assertEquals(HttpStatusCode.OK, http.post("$anchorUrl/api/zkp/sessions/$id/cancel?token=$token").status)
+            assertEquals(HttpStatusCode.NotFound, http.get("$providerUrl/api/zkp/sessions/$id?token=$token").status)
         } finally {
             http.close()
             engines.forEach { it.stop(100, 500) }
