@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -233,9 +234,27 @@ class ZkTlsHost(
         return ZkTlsTransport.Wss("$scheme://${base.host}$port${base.encodedPath.trimEnd('/')}/zktls/sessions/$id/ws")
     }
 
-    /** Waits for the holder at the session's own [listener] until the request expires, and checks the proof. */
-    private suspend fun serve(s: Session, listener: ZkTlsVerifierSession) = settling(s) {
-        listener.verify(s.jws, s.request, s.profile, roots(), issuing(s)) { s.status = "verifying" }
+    /**
+     * Waits for the holder at the session's own [listener] until the request expires, and checks the proof. A holder
+     * that connects while another proof is checked waits for its turn before any MPC work; one that gave up meanwhile
+     * ends its session as soon as the turn comes.
+     */
+    private suspend fun serve(s: Session, listener: ZkTlsVerifierSession) {
+        var admitted = false
+        try {
+            settling(s) {
+                listener.verify(s.jws, s.request, s.profile, roots(), issuing(s)) {
+                    // Called on the listener's IO thread between the connection and the proof, so it may block there.
+                    if (!admitted) {
+                        runBlocking { running.acquire() }
+                        admitted = true
+                    }
+                    s.status = "verifying"
+                }
+            }
+        } finally {
+            if (admitted) running.release()
+        }
     }
 
     private fun issuing(s: Session) = ZkTlsReceipts { seen, jwk -> s.receipts.issue(seen, jwk)?.also { s.receiptIssued = true } }

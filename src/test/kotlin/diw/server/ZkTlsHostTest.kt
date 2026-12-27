@@ -8,9 +8,17 @@ import diw.wallet.core.zk.ZkResult
 import diw.wallet.core.zk.ZkTemplatePack
 import diw.wallet.core.zk.native.ZkNative
 import diw.wallet.core.zktls.NativeZkTlsEngine
+import diw.wallet.core.zktls.ZkTlsEngine
+import diw.wallet.core.zktls.ZkTlsKey
 import diw.wallet.core.zktls.ZkTlsPlanner
+import diw.wallet.core.zktls.ZkTlsProfile
 import diw.wallet.core.zktls.ZkTlsProfiles
+import diw.wallet.core.zktls.ZkTlsProved
+import diw.wallet.core.zktls.ZkTlsReceipts
+import diw.wallet.core.zktls.ZkTlsSeen
 import diw.wallet.core.zktls.ZkTlsSessionRequest
+import diw.wallet.core.zktls.ZkTlsTransport
+import diw.wallet.core.zktls.ZkTlsVerifierSession
 import diw.wallet.core.zktls.WebProofCredentials
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
@@ -34,6 +42,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -47,6 +56,8 @@ import org.multipaz.crypto.EcCurve
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -169,6 +180,43 @@ class ZkTlsHostTest {
         val results = (1..20).map { async(Dispatchers.Default) { host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1", server.jobs) } }.awaitAll()
         assertEquals(5, results.count { it is ZkTlsHost.Created.Ok })
         assertTrue(results.filterIsInstance<ZkTlsHost.Created.Refused>().all { it.status == HttpStatusCode.TooManyRequests })
+    }
+
+    /** Holders that reach a temporary prover's LAN listeners at the same time are checked one after another. */
+    @Test
+    fun lanSessionsShareTheVerificationLimit() = runBlocking<Unit> {
+        val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path)))
+        val checking = AtomicInteger()
+        val most = AtomicInteger()
+        val connected = CountDownLatch(3)
+        val engine = object : ZkTlsEngine {
+            override suspend fun prove(
+                session: ZkTlsSessionRequest.Verified, profile: ZkTlsProfile, request: ByteArray, extraRoots: List<ByteArray>, binding: JsonObject?, step: (String) -> Unit,
+            ): ZkResult<ZkTlsProved> = error("not a holder")
+
+            override suspend fun open(lan: Boolean, relayUrls: List<String>) = object : ZkTlsVerifierSession {
+                private val key = ZkTlsKey()
+                override val transports = listOf(ZkTlsTransport.Lan("127.0.0.1", 9000))
+                override val publicKey = key.publicKey
+                override fun close() = Unit
+                override suspend fun verify(
+                    jws: String, request: ZkTlsSessionRequest, profile: ZkTlsProfile, extraRoots: List<ByteArray>, receipts: ZkTlsReceipts?, waiting: (String) -> Unit,
+                ): ZkResult<ZkTlsSeen> = withContext(Dispatchers.IO) {
+                    connected.countDown()
+                    connected.await()
+                    waiting("connected")
+                    most.accumulateAndGet(checking.incrementAndGet(), ::maxOf)
+                    delay(100)
+                    checking.decrementAndGet()
+                    ZkResult.Failed("ended", true)
+                }
+            }
+        }
+        val host = ZkTlsHost("https://diw.example.org", server.signing!!, ZkTlsLimits(), { emptyList() }, { true }, engine)
+        val sessions = (1..3).map { assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "wallet-$it", server.jobs)).session }
+        withTimeout(10_000) { while (sessions.any { it.status != "failed" }) delay(20) }
+        assertEquals(1, most.get())
+        assertTrue(sessions.all { it.reason == "ended" })
     }
 
     @Test
