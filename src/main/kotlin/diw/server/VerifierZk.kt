@@ -7,7 +7,9 @@ import diw.wallet.core.zk.ZkPdfAssets
 import diw.wallet.core.zk.ZkPdfStatement
 import diw.wallet.core.zk.ZkResult
 import diw.wallet.core.zk.native.FileZkAssetStore
+import diw.wallet.core.zk.native.ZkPdfDelegatedEngine
 import diw.wallet.core.zk.native.ZkPdfNativeEngine
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -24,12 +26,21 @@ private val log = LoggerFactory.getLogger("diw.server.verifier")
  * checked for the page's optional second check in the browser ([ZkWebAssets]). [ready] reports whether the native
  * library has UltraHonk. [withCrs] keeps the full CRS (installed by the zkpassport or zkpdf prover): Barretenberg keeps the first
  * CRS a process gives it, so a server that also proves must not verify with the ceremony constants alone.
+ * Without UltraHonk here, a check that runs with a [RunningProofCheck] still holds everything but the proofs to the
+ * statement here ([statementReady]: the library can) and leaves the proofs to it.
  */
-class VerifierZk(private val store: FileZkAssetStore, private val ready: () -> Boolean, private val withCrs: Boolean) {
+class VerifierZk(
+    private val store: FileZkAssetStore,
+    private val ready: () -> Boolean,
+    private val withCrs: Boolean,
+    private val statementReady: () -> Boolean = { false },
+) {
     private val engine = ZkPdfNativeEngine(store, verifyWithoutCrs = !withCrs)
 
     /** Templates of the installed signed pack only; test templates are never accepted here. */
-    val zkPdf = ZkPdfContext({ id -> ZkPdfProfiles.find(id, false) }) { if (ready()) engine else null }
+    val zkPdf = ZkPdfContext({ id -> ZkPdfProfiles.find(id, false) }) {
+        if (ready()) engine else if (!statementReady()) null else currentCoroutineContext()[RunningProofCheck]?.let { ZkPdfDelegatedEngine(store, it.checker) }
+    }
 
     /** Whether the verification keys of every composition are installed (the CRS too when [withCrs]). */
     val installed: Boolean get() = ids().all { store.path(it) != null }

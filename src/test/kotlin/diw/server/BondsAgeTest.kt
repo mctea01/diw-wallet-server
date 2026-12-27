@@ -116,6 +116,29 @@ class BondsAgeTest {
     }
 
     @Test
+    fun aCancelledSessionTakesNoAnswerAndFreesItsPlace() = testApplication {
+        application { module(server(fake, BondsAgeLimits(perAddress = 1))) }
+        val s = client.session("selfIssued", "server").second!!
+        assertEquals(HttpStatusCode.TooManyRequests, client.session("selfIssued", "server").first)
+        val cancel = "/api/zkp/sessions/${s.text("sessionId")}/cancel?token="
+        assertEquals(HttpStatusCode.NotFound, client.post(cancel + "wrong").status)
+        assertEquals(HttpStatusCode.OK, client.post(cancel + s.text("token")).status)
+        assertEquals(HttpStatusCode.Gone, client.answer(request(s), pkg(request(s), issuerDid()).encode()).status)
+        assertTrue(seen.isEmpty())
+
+        // A holder already waiting for a relaying creator hears of it at once.
+        val relayed = client.session("selfIssued", "relay").second!!
+        coroutineScope {
+            val holder = async { client.answer(request(relayed), pkg(request(relayed), issuerDid()).encode()) }
+            val status = "/api/zkp/sessions/${relayed.text("sessionId")}?token=${relayed.text("token")}"
+            while ("\"received\"" !in client.get(status).bodyAsText()) delay(50)
+            assertEquals(HttpStatusCode.OK, client.post(status.replace("?", "/cancel?")).status)
+            assertFalse(BondsAgeVerdict.parse(holder.await().bodyAsText())!!.accepted)
+        }
+        assertEquals(HttpStatusCode.OK, client.session("selfIssued", "server").first)
+    }
+
+    @Test
     fun serverModeChecksProofsAndNeedsAListedGovernmentIssuer() = testApplication {
         application { module(server(fake)) }
         assertTrue("\"server\"" in client.get("/api/zkp/config").bodyAsText())

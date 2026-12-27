@@ -94,6 +94,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | POST | `/api/zkp/sessions` | 建立請求，回傳請求 QR 內容與輪詢權杖 |
 | POST | `/api/zkp/response/{id}` | 持有人送出證明包（上限 6 MB），回覆判定 |
 | GET | `/api/zkp/sessions/{id}?token=` | 狀態；轉送模式下回傳待驗的證明包；收到證明後附 `packageVersion`，是 1（Bonds 相容）時另附 `notice` 提示 |
+| POST | `/api/zkp/sessions/{id}/cancel?token=` | 取消查驗，不再接受證明，也不再占用名額 |
 | POST | `/api/zkp/sessions/{id}/verdict?token=` | 轉送模式下查驗方手機回傳判定，再轉給持有人 |
 
 - 轉送模式（預設）：主機不驗證，只把證明包交給建立請求的查驗方，再把判定交回持有人。證明包只含證明，不含出生日期；回覆後即丟棄。
@@ -114,7 +115,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | 方法 | 路徑 | 說明 |
 |---|---|---|
 | GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、依語言的標示、分組、預設勾選、每張憑證都有的欄位） |
-| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`，啟用 `federation` 時另有 `openid_federation`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
+| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`，啟用 `federation` 時另有 `openid_federation`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）、`requireZk`、`forward`；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
 | GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
 | POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
 | POST | `/api/vp/sessions/{id}/dcapi?token=` | 頁面轉交數位憑證 API 的回應（`{"protocol","data"}`），回傳結果 |
@@ -126,7 +127,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
 - 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。文件衍生憑證的範本要求文件標題、簽章者與簽章時間（`claim_sets` 依序退到只要標題或檔名）。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本要求姓名、出生日期與身分證號，`claim_sets` 依序退到較少的欄位，證據逐欄列出來源與信任等級，結果一律是「持有人衍生」，頁面會自動勾選該層級。兩者都可在頁面加上其他欄位（加到每一組）；沒列欄位的 SD-JWT 查詢不會揭露任何可選擇揭露的欄位。vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
 - 查驗端身分：與錢包已信任的根憑證相同。依序取 `verifier_x509_pem`、zkTLS 的簽章金鑰（`signing.pem`，啟用 `zktls` 時），否則 `verifier_key_dir/x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名，格式同 `keygen` 產生的簽章金鑰）；沒有 zkTLS 時 `/info` 的 `signing` 與信任聯盟的 `signing_root_sha256` 改列這把憑證的根，所以加入信任的錢包看到的標準查驗請求是 T2。用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證，`x5c` 帶到根憑證之前的整條鏈；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
-- 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（依語言的標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。
+- 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（依語言的標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。自然人憑證自發卡（Bonds）的欄位同樣列出，取自錢包 core 的 `BondsNationalId`；數位憑證皮夾卡片的欄位由各發卡機關決定，沒有可依據的清單，維持手動輸入。
 - 會話結束：只有還在等持卡人的查驗占用 `verifier_per_address` 與上限；已回覆、已過期或取消的不算（結果仍保留 5 分鐘供頁面讀取；保留的結果另有上限，每個位址與全部各為名額的 4 倍，超過時先丟最舊的）。皮夾的錯誤回應（OpenID4VP 1.0 第 8.5 節，如 `access_denied`）在 state 相符時就是這次查驗的結果，頁面顯示原因並結束；本錢包在無法出示或持卡人離開同意畫面時會送出它。`direct_post.jwt` 的錯誤回應是一般表單欄位，不加密。
 - `/verify` 回應 `Permissions-Policy: digital-credentials-get=(self)`。
 
@@ -142,10 +143,23 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 |---|---|---|
 | GET | `/verify/i18n/{語言}.json` | 頁面切換語言時取得的文字 |
 
-零知識證明（`verifier_zk=true`，可選，需要含 UltraHonk 的原生程式庫）：
+零知識證明（`verifier_zk=true`，可選；驗算 UltraHonk 證明要有含 Barretenberg 的完整版原生程式庫，只有相容版時可交給聯盟成員，見下方「轉交聯盟成員驗算」）：
 
 - zkPDF：文件衍生憑證的 zkPDF 證據由錢包 core 的 `ZkPdfVerifier` 檢查（版型來自與 zkTLS 相同的簽章版型包，只收正式版型；公開輸入對照重建的敘述，再逐段以原生 Barretenberg 驗證）。啟動時把兩種組成的驗證金鑰（每把數 KB，釘選雜湊）裝到 `data_dir/zk-assets`；不需要 134 MB 的 CRS，原生驗證只裝儀式的兩個常數。同一台也開 `zkpassport` 證明器時改用完整 CRS（Barretenberg 一個程序只收第一份 CRS）。
-- zkPassport：頁面多一個「zkPassport 零知識護照證明」選項，查驗方勾選要揭露的欄位與條件（年滿幾歲、國籍、簽發國、人臉比對、測試證件）。服務端以錢包 core 的 `JvmZkPassportVerifier` 經 zkPassport 的轉送伺服器發出請求（開 `relay` 時另在本服務端的中繼開一個房間，本錢包可從那裡回應），以原生檢查器對照電路登錄驗證，簽發國的 CSCA 對照內建與 `verifier_anchors_file` 的護照根憑證。0.22.0 以前的電路用內附的 Barretenberg 5（`diw_bb5`）。出示入口：zkPassport 官方 App（`https://zkpassport.id/r?...`）、Android 指定本錢包（`intent:///r?...;scheme=zkpassport;package=diw.wallet.app`）與 `zkpassport:///r?...`。請求 10 分鐘內有效，結果再保留 5 分鐘；測試證件不判定通過。
+- zkPassport：頁面多一個「zkPassport 零知識護照證明」選項，查驗方勾選要揭露的欄位與條件（年滿幾歲、國籍、簽發國、人臉比對、測試證件）。服務端以錢包 core 的 `JvmZkPassportVerifier` 經 zkPassport 的轉送伺服器發出請求（開 `relay` 時另在本服務端的中繼開一個房間，本錢包可從那裡回應），以原生檢查器對照電路登錄驗證，簽發國的 CSCA 對照內建與 `verifier_anchors_file` 的護照根憑證。0.22.0 以前的電路用內附的 Barretenberg 5（`diw_bb5`）。出示入口：zkPassport 官方 App（`https://zkpassport.id/r?...`）、Android 指定本錢包（`intent:///r?...;scheme=zkpassport;package=diw.wallet.app`）與 `zkpassport:///r?...`。請求 10 分鐘內有效，持有人的 App 連上後改為 30 分鐘（舊手機讀晶片與產生證明很久），證明收齊後一定檢查完才結束；結果再保留 5 分鐘。測試證件不判定通過。
+- zkPassport 人臉比對：官方 App 的 FaceMatch 一律接受；查驗方可另外接受本專案的三種（錢包 `docs/design/zkpassport.md` 5.4、5.5）：Play Integrity 平台完整性（服務端或聯盟有 `play-integrity` 時才出現）、指定 App 的 Android 金鑰證明（填套件名稱與簽章憑證 SHA-256）、持有人自行聲明。
+- 頁面不因開啟 App 而中斷：`https` 連結在新分頁開啟；使用者點過連結後離開頁面不取消查驗；查驗的編號與權杖放在 `sessionStorage`，手機把背景頁面丟棄或使用者重新整理後從原處繼續，回到前景時立刻查詢狀態。沒有點過連結就關閉頁面時照舊取消。
+- 行動駕照的 Longfellow 零知識出示（`mso_mdoc_zk`，錢包 core 的 `LongfellowZk`）：多一個「年滿 18 歲，零知識證明」範本，原生庫由 Multipaz 提供，不需要 Barretenberg；只有支援的平台列出。Longfellow 沒有官方的 WebAssembly 版，所以不能在瀏覽器重新驗證。
+- Bonds 年齡證明（OpenAC）：`bonds-age` 在本機以 `bonds_age_verify` 驗證，或本機沒有 `bonds-age` 而 `federation_forward` 含它時，頁面多一個「年齡證明」選項，沿用 `/api/zkp/*` 的伺服器驗證模式。每次驗證要 432 MB 的金鑰，小主機只能由成員處理；這種請求由持有人把整份證明直接送給成員，信任判斷也在成員，所以頁面在建立請求之前就先詢問。
+- `requireZk`：查驗規則可要求憑證附零知識證明。
+- zkTLS 網頁證明不在這一頁：它要由查驗方指定網站與版型並全程連線，由 3.2 的查驗主機處理。
+
+轉交聯盟成員驗算（`zk-verify`，4.2）：
+
+- 適用於 `verifier_zk` 開啟、原生程式庫沒有 Barretenberg（相容版）、`federation_forward` 含 `zk-verify` 的服務端；本機能驗算時一律在本機。只交出「證明在這把金鑰下是否有效」這一步：請求內容、公開輸入與敘述的對照、電路登錄、釘選的驗證金鑰、CSCA 與保證層級都先由本機以同一個原生檢查器（`zkcheck`）完成，任何一項不符就不送出。
+- 送出的只有證明、公開輸入、驗證金鑰與 Barretenberg 版本，不含名稱、請求或揭露的值。公開輸入含揭露內容與條件的雜湊，zkPassport 另有網域的雜湊、日期與持有人在本網站的專屬識別碼，所以成員可能猜出候選值少的內容；頁面在詢問時說明這些風險。
+- 查驗方的選擇（`forward`）：`ask`（預設，每次詢問）、`always`（事先同意）、`never`（停用）。`ask` 時證明收齊後狀態為 `confirm`（標準查驗則是結果的 `forward.ask`），頁面列出可能處理的成員、會送出的內容與風險，按下同意才送出；10 分鐘沒有回答視為不同意。成員忙碌或沒有可用的回覆時說明原因並再問一次。
+- 沒有驗算的證明標示為「未驗算」，不判定通過，也不標示為無效。成員的回應必須有聯盟簽章並涵蓋每一個證明才採用；結果頁寫明由哪一台驗算，查驗方仍可在瀏覽器重新驗證。
 - 瀏覽器重新驗證：結果中有伺服器驗過的證明時，頁面提供「在瀏覽器以 WASM 重新驗證（可選）」。頁面向服務端取得證明、公開輸入與驗證金鑰（不含揭露的欄位），在 Web Worker 以 Barretenberg 官方的 bb.js WebAssembly 重做 UltraHonk 驗證（零知識、Poseidon2 transcript，與原生橋接相同的設定），逐一顯示結果與金鑰的 SHA-256。瀏覽器只重做密碼學檢查；公開輸入是否對應這張證件與請求仍由服務端判斷，頁面並列兩邊結果。zkPDF 只在服務端實際檢查過敘述時才提供（原生不可用時不提供）。
 - 瀏覽器驗證程式在 `web/zk` 建置：`npm ci` 依 `package-lock.json`（完整性雜湊）安裝 `@aztec-foundation/bb.js` 6 與 `@aztec/bb.js` 5（版本只記在鎖定檔，對應 aztec-packages 的同名標籤；`build.mjs` 只檢查主版本，因為主版本決定證明格式，相依更新由附帶的證明測試把關），esbuild 各打包成一個 worker，並取出單執行緒的 `barretenberg.wasm.gz`（bb.js 內嵌為 data: URL，頁面的 CSP 不允許取用）。`build.mjs` 寫出 `manifest.json` 與每個檔案的 SHA-256，`node --test` 以 bb.js 產生的證明確認有效證明通過、改過公開輸入或證明的不通過，才放進 jar 的 `zk-web/`。Gradle 的 `zkWeb` 工作在 CI（或 `-Pdiw.zkWeb=require`）沒有 Node.js 時失敗，其他時候只警告並不提供瀏覽器驗證。
 - CSP：`/verify` 維持 `script-src 'self'`；worker 的回應另帶 `script-src 'self' 'wasm-unsafe-eval'`，只有 worker 能編譯 WebAssembly。不需要跨來源隔離，用單執行緒版。
@@ -154,9 +168,12 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 |---|---|---|
 | GET | `/verify/zk/{bb6,bb5}/{verifier.js,barretenberg.wasm.gz}` | 瀏覽器驗證程式（有建置時） |
 | GET | `/api/vp/sessions/{id}/proofs?token=` | 已回覆查驗的證明與驗證金鑰 |
-| POST | `/api/zkpassport/sessions` | 建立 zkPassport 查驗：`disclose`（`fullname`、`nationality`、`birthdate`、`expiry_date`、`document_number`、`gender`）、`minAge`、`nationalityIn`、`issuingCountryIn`、`faceMatch`、`strict`、`devMode`、`purpose`；設定存取碼時需 `Authorization: Bearer`；原生程式庫不能驗證時回 503 |
-| GET | `/api/zkpassport/sessions/{id}?token=` | 狀態（`connecting`、`waiting` 附 `links`、`scanned`、`generating`、`receiving`、`verifying`、`done` 附結果、`rejected`、`failed`、`expired`） |
+| POST | `/api/zkpassport/sessions` | 建立 zkPassport 查驗：`disclose`（`fullname`、`nationality`、`birthdate`、`expiry_date`、`document_number`、`gender`）、`minAge`、`nationalityIn`、`issuingCountryIn`、`faceMatch`、`strict`、`faceKinds`（`platform`、`keyattest`、`self`）與 `faceApps`、`devMode`、`purpose`、`forward`（`ask`、`always`、`never`）；設定存取碼時需 `Authorization: Bearer`；原生程式庫不能驗證也沒有成員可轉交時回 503 |
+| GET | `/api/zkpassport/sessions/{id}?token=` | 狀態（`connecting`、`waiting` 附 `links`、`scanned`、`generating`、`receiving`、`verifying`、`confirm` 等查驗方同意轉交（再次詢問時附 `problem`）、`done` 附結果、`rejected`、`failed`、`expired`） |
 | GET | `/api/zkpassport/sessions/{id}/qr.svg?token=&link=` | 請求連結的 QR Code |
+| POST | `/api/zkpassport/sessions/{id}/forward?token=` | 查驗方對轉交的回答（`{"allow":true\|false}`），只在 `confirm` 時有效 |
+| POST | `/api/vp/sessions/{id}/forward?token=` | 同意轉交（`{"allow":true}`）：證明交給成員後重新檢查這次的回應，回傳新的結果 |
+| GET | `/verify/age/qr.svg?request=` | 年齡證明請求的 QR Code |
 | POST | `/api/zkpassport/sessions/{id}/cancel?token=` | 取消並關閉連線 |
 | GET | `/api/zkpassport/sessions/{id}/proofs?token=` | 已驗證回應的證明與驗證金鑰 |
 
@@ -327,8 +344,9 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 ### 4.2 聯盟內的請求代理
 
-聯盟成員除了互信，也可以替彼此回應功能。可代理的有 `play-integrity`、`oprf`（一問一答）與 `zkpassport` 證明工作、`bonds-age` 年齡查驗工作階段（重運算，有工作狀態）。中繼、zkTLS、網頁查驗端、行動自然人憑證與轉送信箱綁定這台服務端的簽章根、DID、SP 帳號或連線，錢包信任的是這台的金鑰，改由別台回應會對不上，所以不代理。代理用功能原本的端點（3.5、3.8、3.9、3.12），另加 `GET /federation/v1/feature/<功能>` 回應該功能在 `/info` 的區塊（`playIntegrity`、`oprf`、`zkpassport`）。
+聯盟成員除了互信，也可以替彼此回應功能。可代理的有 `play-integrity`、`oprf`（一問一答）與 `zkpassport` 證明工作、`bonds-age` 年齡查驗工作階段（重運算，有工作狀態），以及 `zk-verify`（驗算 UltraHonk 證明，一問一答）。中繼、zkTLS、網頁查驗端、行動自然人憑證與轉送信箱綁定這台服務端的簽章根、DID、SP 帳號或連線，錢包信任的是這台的金鑰，改由別台回應會對不上，所以不代理。代理用功能原本的端點（3.5、3.8、3.9、3.12），另加 `GET /federation/v1/feature/<功能>` 回應該功能在 `/info` 的區塊（`playIntegrity`、`oprf`、`zkpassport`）。
 
+- `zk-verify`：`POST /zk/v1/verify`，內容是最多 96 個證明（`backend`、`vk`、`proof`、`publicInputs`，base64url，共 4 MB），回 `{"verified":true,"checked":<數量>}` 或 `{"verified":false,"failed":<序號>}`，無法驗算時回 503；一次只驗算一個請求，連同等待中的最多 4 個，超過時回 `busy`，記憶體用量才有上限。只有 `federation_share` 含它且原生程式庫有 Barretenberg 的成員會回應，只接受成員的簽章請求；沒有 `features` 項目，也不列在 `/info` 的功能區塊。用途是網頁查驗端（3.6）：成員只回答證明是否有效，不知道查驗的內容，也不替請求端判斷信任。
 - 代理是可選的：不設定 `federation_forward`、`federation_share` 時服務端完全照原本的方式運作。
 - 順序（`federation_forward_order`）：`local`（預設）時，本機有的功能直接在本機回應，只有本機沒有、本機回 5xx 或本機滿載（回 429 `busy`）時才交給聯盟，平常不產生網路傳輸；`federation` 時 Play Integrity 與 OPRF 先交給聯盟分配（見下方「分配」），沒有成員回應才確認本機有沒有這個功能。有工作狀態的 `zkpassport`、`bonds-age` 本機有啟用時先在本機處理，只有本機滿載時新工作才交給聯盟（該功能要列在 `federation_forward`）；交出去的工作之後的查詢與取消，由本機轉給建立它的成員。
 - 轉出（`federation_forward`）：錢包呼叫的功能列在這裡時，服務端先以自己的規則核對錢包（該功能的權杖，`play_integrity_public`；Bonds 年齡查驗本來就開放），需要交給聯盟時依序轉給：建立該工作或工作階段的成員（依建立時回應的 `id`、`sessionId` 記住一小時，且只在它仍登錄、仍分享該功能時）、分享該功能的下級、`federation_forward_anchors`（未設定時為 `federation_authority_hints`）；前一個連不上、回 5xx、401、403 或 404（OPRF 的 `unknown_key` 除外，它照原樣回給錢包）或 429 `busy` 就換下一個，這就是替代錨點。成員都滿載時把 `busy` 回給錢包（錢包顯示忙碌，可稍後再試）；全部失敗時，本機有這個功能就自己回應並加標頭 `DIW-Federation-Fallback: local`（暫時自行回應），沒有就回 503 `federation_unavailable`。

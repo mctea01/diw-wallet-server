@@ -152,7 +152,10 @@ object Forwardable {
             FeatureEndpoint(HttpMethod.Post, "/api/zkp/response/{id}", BondsAgeLimits().maxPackageBytes),
             FeatureEndpoint(HttpMethod.Get, "/api/zkp/sessions/{id}"),
             FeatureEndpoint(HttpMethod.Post, "/api/zkp/sessions/{id}/verdict", 16 shl 10),
+            FeatureEndpoint(HttpMethod.Post, "/api/zkp/sessions/{id}/cancel"),
         ),
+        // Only federation members call it; this server's own web verifier asks through [ZkProofForwarding].
+        ServerConfig.FEATURE_ZK_VERIFY to listOf(FeatureEndpoint(HttpMethod.Post, ZkVerifyFeature.PATH, ZkVerifyFeature.MAX_BODY)),
     )
 
     /** The body limit of a POST to [path] of [feature]. */
@@ -178,6 +181,7 @@ object Forwardable {
         path.startsWith("/oprf/v1/") -> ServerConfig.FEATURE_OPRF
         path.startsWith("/zkpassport/v1/jobs") -> ServerConfig.FEATURE_ZKPASSPORT
         path.startsWith("/api/zkp/") -> ServerConfig.FEATURE_BONDS_AGE
+        path == ZkVerifyFeature.PATH -> ServerConfig.FEATURE_ZK_VERIFY
         path.startsWith(INFO) -> path.removePrefix(INFO).takeIf { it in infoKeys }
         else -> null
     }
@@ -195,6 +199,7 @@ object Forwardable {
 
     fun refusal(feature: String): String = when (feature) {
         ServerConfig.FEATURE_OPRF -> "這台服務端的 OPRF 需要存取權杖"
+        ServerConfig.FEATURE_ZK_VERIFY -> "零知識證明的驗算只接受聯盟成員的請求"
         ServerConfig.FEATURE_ZKPASSPORT -> "這台服務端的 zkPassport 證明器需要存取權杖或配對"
         else -> "這台服務端的 Play Integrity 需要存取權杖"
     }

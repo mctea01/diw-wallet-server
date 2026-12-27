@@ -1,5 +1,6 @@
 package diw.server
 
+import diw.wallet.core.holder.KeyAlgorithm
 import diw.wallet.core.jose.Jws
 import diw.wallet.core.jose.VerificationKey
 import diw.wallet.core.util.long
@@ -75,7 +76,7 @@ class FederationClients(
     companion object {
         const val ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
         const val METHOD = "private_key_jwt"
-        val ALGORITHMS = listOf("ES256", "ES384", "ES512", "PS256", "RS256")
+        val ALGORITHMS = KeyAlgorithm.verifiableJoseNames
         private val TYPES = setOf("jwt", "client-authentication+jwt")
         private const val SKEW = 60L
         private const val MAX_LIFETIME = 600L

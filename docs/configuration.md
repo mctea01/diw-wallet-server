@@ -38,7 +38,7 @@
 - **中繼**（`/zktls/relay/{room}`）：讓不在同一網路的兩個裝置連線。只轉送端對端加密的資料，不儲存任何內容。
 - **zkTLS 查驗主機**（`/zktls/*`，`features` 加 `zktls`）：以 TLSNotary 的 proxy 模式查驗持有人對政府查驗頁的網頁證明，並簽發網頁證明回執。只查驗已安裝簽章版型包中的頁面；建立查驗需要存取權杖，主機只存權杖的 SHA-256。簽章金鑰的根憑證指紋列在 `/info`，錢包加入服務端時讓使用者比對後加入信任。
 - **Bonds 年齡查驗主機**（`/api/zkp/*`，可選，`features` 加 `bonds-age`）：與 Bonds 查驗網站相同的 API。預設只轉送證明包，由查驗方的手機驗證；設 `bonds_age_verify=true` 時改在主機驗證（需較大記憶體，不適合 1 GB 主機）；主機驗證會下載 zkID 6.0.0（本錢包預設）與 Bonds 相容 zkID 5.0.0 兩版的驗證金鑰（各約 0.4 GB 磁碟空間），兩版證明都能驗，收到 Bonds 相容版時在查驗狀態加註提示。
-- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方選擇錢包支援的任一種證件（歐盟 PID、行動駕照、Photo ID、護照與文件衍生憑證、Bonds 的 MyData 問答（戶籍、所得、勞保）、W3C VC、數位憑證皮夾卡片、自然人憑證自發卡或自訂 DCQL），持卡人可掃描 QR Code、在同一台裝置直接開啟本錢包或證件的官方 App，或透過瀏覽器的數位憑證 API 出示，頁面顯示判定與揭露的欄位。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗；`verifier_anchors_file` 可加入額外信任的發證者根憑證（PEM，如測試用 PID 發證者）。數位憑證 API 需要 HTTPS 的 `public_url`，回應綁定其 origin。設 `verifier_zk=true` 時，伺服器以原生程式庫（需含 UltraHonk 的完整版）驗證文件衍生憑證的 zkPDF 證明，頁面多一個 zkPassport 零知識護照證明的選項，結果中有證明時查驗方可選擇在瀏覽器以 WebAssembly 再驗一次（第一次啟動會下載數 KB 的 zkPDF 驗證金鑰）；不設時網頁查驗端不載入原生程式庫。
+- **網頁查驗端**（`/verify`，可選，`features` 加 `verifier`）：查驗方選擇錢包支援的任一種證件（歐盟 PID、行動駕照、Photo ID、護照與文件衍生憑證、Bonds 的 MyData 問答（戶籍、所得、勞保）、W3C VC、數位憑證皮夾卡片、自然人憑證自發卡或自訂 DCQL），持卡人可掃描 QR Code、在同一台裝置直接開啟本錢包或證件的官方 App，或透過瀏覽器的數位憑證 API 出示，頁面顯示判定與揭露的欄位。可設 `verifier_access_token` 限制只有知道存取碼的人能建立查驗；`verifier_anchors_file` 可加入額外信任的發證者根憑證（PEM，如測試用 PID 發證者）。數位憑證 API 需要 HTTPS 的 `public_url`，回應綁定其 origin。設 `verifier_zk=true` 時，伺服器以原生程式庫（需含 UltraHonk 的完整版；只有相容版時可請聯盟成員驗算，見 5.2）驗證文件衍生憑證的 zkPDF 證明，頁面多出 zkPassport 零知識護照證明與行動駕照的 Longfellow 零知識範本，本機或聯盟能查驗年齡證明時再多一個年齡證明選項，結果中有證明時查驗方可選擇在瀏覽器以 WebAssembly 再驗一次（第一次啟動會下載數 KB 的 zkPDF 驗證金鑰）；不設時網頁查驗端不載入原生程式庫。
 - **行動自然人憑證簽署**（`/twfido/sign`，可選，`features` 加 `twfido`）：以這台服務端的 SP 帳號向內政部要求行動自然人憑證簽署，SP 金鑰只放在服務端，不必放進 App。需要內政部核發的 SP 帳號；建立簽署需要存取權杖，避免被用來對任意身分證號推播。服務端看得到身分證號與要簽的位元組（不含文件），只放在記憶體、不寫入 log；簽章由錢包自行驗證。
 - **信任聯盟**（`/.well-known/openid-federation`，可選，`features` 加 `federation`）：以 OpenID Federation 1.0 發佈這台服務端的 Entity Configuration，在 `diw_wallet_server` 中繼資料中列出簽章根憑證指紋、網頁查驗端 DID、功能與設定摘要。錢包信任該聯盟的 Trust Anchor 時，加入服務端就不必再逐字比對指紋。設定 `federation_subordinates_file` 時，這台服務端也能當上級（Intermediate 或 Trust Anchor），提供 `/federation/fetch` 與 `/federation/list`。
 - **本專案 OPRF**（`/oprf/v1/*`，可選，`features` 加 `oprf`）：錢包以 zkPassport 電路產生「加鹽唯一識別碼」時使用的單一金鑰 OPRF（錢包 `docs/design/zkpassport.md` 5.5）。服務端只看到盲化後的點，看不到護照資料或私密 nullifier；金鑰只放在 secret，公鑰列在 `/oprf/v1/key` 與 `/info`。回答需要存取權杖，每個位址每小時有次數上限。需要含 `oprf` 的原生程式庫（錢包原生建置的 `zkpdf` 會一併開啟），否則 `/healthz` 回 503。
@@ -130,7 +130,7 @@
 
 ### 5.2 聯盟內轉送功能
 
-聯盟成員可以把自己沒有的功能轉給其他成員（設計見 [DESIGN.md](DESIGN.md) 4.2）。可轉送的有 `play-integrity`、`oprf`、`zkpassport`（證明工作）與 `bonds-age`（年齡查驗）；zkTLS、網頁查驗端、中繼、轉送信箱與行動自然人憑證綁定這台服務端的金鑰或帳號，不轉送。
+聯盟成員可以把自己沒有的功能轉給其他成員（設計見 [DESIGN.md](DESIGN.md) 4.2）。可轉送的有 `play-integrity`、`oprf`、`zkpassport`（證明工作）、`bonds-age`（年齡查驗）與 `zk-verify`（替網頁查驗端驗算零知識證明）；zkTLS、網頁查驗端、中繼、轉送信箱與行動自然人憑證綁定這台服務端的金鑰或帳號，不轉送。
 
 範例：常駐的 VPS 就是 `https://diw.example.org`（Trust Anchor，錢包設定的服務端），Cloud Run（`https://run.example.org`）當下級，替 VPS 做它跑不動的證明與驗證：
 
@@ -138,6 +138,13 @@
 - Cloud Run：`DIW_FEATURES` 含 `federation,zkpassport,bonds-age`（要在服務端驗證年齡證明時再加 `DIW_BONDS_AGE_VERIFY=true`），`DIW_FEDERATION_AUTHORITY_HINTS=https://diw.example.org`，`DIW_FEDERATION_SHARE=zkpassport,bonds-age`。它的 `DIW_ZKPASSPORT_TOKEN_SHA256` 可以設一個只有自己知道的權杖：VPS 轉來的請求以聯盟簽章授權，不用權杖。
 - Cloud Run 縮到 0 時，第一次請求要等它啟動；`maxScale` 維持 1，工作與工作階段才會留在同一個執行個體。
 - VPS 的 `/info` 會列出 `zkpassport`、`bonds-age`，錢包不必改設定。Bonds 年齡查驗的 `responseUrl` 是 Cloud Run 的網址，持有人的手機直接送到那裡。
+
+讓 VPS 的網頁查驗端也能查驗零知識證明（`zk-verify`，設計見 [DESIGN.md](DESIGN.md) 3.6）：
+
+- VPS：`DIW_FEATURES` 含 `verifier,federation`，設 `DIW_VERIFIER_ZK=true`，`DIW_FEDERATION_FORWARD` 加上 `zk-verify`。原生程式庫可以是相容版：它檢查證明以外的所有項目。
+- Cloud Run：`DIW_FEDERATION_SHARE` 加上 `zk-verify`，需要完整版原生程式庫（`diw-server native-check` 顯示含 `noir_ultrahonk`）。不必開 `verifier`。
+- 查驗方在頁面選擇轉交方式：每次詢問（預設）、直接轉交或停用。詢問時頁面列出會送出的內容與風險，同意後才送出。
+- 要由成員查驗年齡證明時，Cloud Run 另需 `bonds-age` 與 `DIW_BONDS_AGE_VERIFY=true`，兩邊的轉送與分享清單都含 `bonds-age`，VPS 自己不開 `bonds-age`。
 
 Play Integrity 與 OPRF 也可以這樣轉。另外還有：
 
@@ -148,7 +155,7 @@ Play Integrity 與 OPRF 也可以這樣轉。另外還有：
 - 回應簽章：成員之間的每個回應都以聯盟金鑰簽署（標頭 `DIW-Federation-Response`）；錨點轉交下級的結果時，附上下級的原始簽章與錨點對該下級的 Subordinate Statement，錢包設定的服務端驗過後再以自己的金鑰簽給錢包。簽章不對的回應會被略過，換下一個成員。
 - 聯盟總能力：錢包設定的服務端 `/info` 的 `federation.capabilities` 列出本機功能、錢包經這台可用的功能、每個成員提供的功能與合計；`GET /federation/v1/capabilities` 是成員之間查詢用的公開端點。
 
-服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。轉送經過的成員看得到請求與結果（zkPassport 證明工作包含 SOD 與 DG1），看不到錢包的位址；只和自己信任的服務端組成聯盟。
+服務端之間的請求以各自的聯盟金鑰簽署，只接受下級檔案裡的成員與自己的上級。轉送經過的成員看得到請求與結果（zkPassport 證明工作包含 SOD 與 DG1；`zk-verify` 只有證明、公開輸入與驗證金鑰），看不到錢包的位址；只和自己信任的服務端組成聯盟。
 
 不想讓 Trust Anchor 跟著某台服務端，也可以用一個專給聯盟的網域（例如 `federation.example.org`）長期放在常駐主機上，全功能服務端與輕量主機都當它的下級。
 

@@ -2,6 +2,7 @@ package diw.server
 
 import diw.wallet.core.federation.EntityStatement
 import diw.wallet.core.federation.FederationResolver
+import diw.wallet.core.holder.KeyAlgorithm
 import diw.wallet.core.jose.VerificationKey
 import diw.wallet.core.jose.jwkThumbprint
 import diw.wallet.core.jose.publicJwk
@@ -205,7 +206,7 @@ class Federation(
 
     private suspend fun sign(claims: JsonObject, type: String = STATEMENT_TYPE, chain: List<String>? = null): String {
         val header = buildJsonObject {
-            put("alg", "ES256")
+            put("alg", algorithm(key.publicKey))
             put("typ", type)
             put("kid", kid)
             chain?.let { c -> putJsonArray("trust_chain") { c.forEach { add(JsonPrimitive(it)) } } }
@@ -272,8 +273,11 @@ class Federation(
 
         suspend fun jwk(key: EcPublicKey): JsonObject {
             val base = publicJwk(key.toJwk())
-            return JsonObject(base + mapOf("kid" to JsonPrimitive(jwkThumbprint(base)), "use" to JsonPrimitive("sig"), "alg" to JsonPrimitive("ES256")))
+            return JsonObject(base + mapOf("kid" to JsonPrimitive(jwkThumbprint(base)), "use" to JsonPrimitive("sig"), "alg" to JsonPrimitive(algorithm(key))))
         }
+
+        /** The JOSE algorithm [key] signs with, from the wallet's table. */
+        private fun algorithm(key: EcPublicKey): String = requireNotNull(KeyAlgorithm.of(key)) { "Not a key for signatures: ${key.curve}" }.jose
 
         private val PRIVATE = Regex("-----BEGIN (EC )?PRIVATE KEY-----[\\s\\S]+?-----END (EC )?PRIVATE KEY-----")
         private val PUBLIC = Regex("-----BEGIN PUBLIC KEY-----[\\s\\S]+?-----END PUBLIC KEY-----")
@@ -370,7 +374,7 @@ class Federation(
 
         /** A Trust Mark owner's delegation to [issuer] (section 7.2.1), for the issuer's Trust Marks file. */
         suspend fun delegation(key: EcPrivateKey, owner: String, issuer: String, type: String, now: Long, expiresAt: Long?): String = signJws(
-            buildJsonObject { put("alg", "ES256"); put("typ", FederationResolver.DELEGATION_TYPE); put("kid", jwk(key.publicKey)["kid"]!!) },
+            buildJsonObject { put("alg", algorithm(key.publicKey)); put("typ", FederationResolver.DELEGATION_TYPE); put("kid", jwk(key.publicKey)["kid"]!!) },
             buildJsonObject {
                 put("iss", owner)
                 put("sub", issuer)

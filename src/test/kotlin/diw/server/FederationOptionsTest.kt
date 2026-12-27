@@ -347,7 +347,7 @@ class FederationOptionsTest {
             assertTrue(set.payload["keys"]!!.jsonArray.none { "d" in it.jsonObject })
             val resolver = FederationResolver(http, { emptyList() }, allowInsecureLoopback = true)
             val keys = resolver.historicalKeys(resolver.configuration(url), s.federation!!.jwks["keys"]!!.jsonArray.map { it.jsonObject })
-            assertEquals(listOf(false, true), keys.map { it.compromised })
+            assertEquals(listOf(false, true), keys.orEmpty().map { it.compromised })
 
             suspend fun status(key: EcPrivateKey): String? {
                 val mark = signJws(

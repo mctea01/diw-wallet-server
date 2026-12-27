@@ -128,12 +128,12 @@ object ConfigKeys {
             ),
             ConfigKey(
                 "federation_forward", null,
-                "Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age): subordinates that share them (the least busy first), then the superiors. A feature also enabled here is answered as federation_forward_order says.",
+                "Features wallets use here that other federation members answer (play-integrity, oprf, zkpassport, bonds-age, zk-verify): subordinates that share them (the least busy first), then the superiors. A feature also enabled here is answered as federation_forward_order says. zk-verify lets the web verifier (verifier_zk) have zero-knowledge proofs verified by a member when this server's native library has no Barretenberg; the page asks its user first.",
             ),
             ConfigKey("federation_forward_anchors", null, "Superiors tried in order for forwarded requests, comma separated; defaults to federation_authority_hints. List fallbacks after the main anchor."),
             ConfigKey(
                 "federation_share", null,
-                "Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age.",
+                "Features answered for other federation members (subordinates and superiors), here or through another member that shares them: play-integrity, oprf, zkpassport, bonds-age, zk-verify (verifying UltraHonk proofs; needs a native library with Barretenberg here).",
             ),
             ConfigKey(
                 "federation_forward_order", "local",
