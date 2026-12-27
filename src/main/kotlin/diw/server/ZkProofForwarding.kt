@@ -8,6 +8,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -39,9 +40,20 @@ class ZkVerifyFeature(
 ) : LocalFeature {
     /** Barretenberg takes one check at a time. */
     private val lock = Mutex()
+    /** The requests held in memory at once, the one being checked included; one more is told this server is busy. */
+    private val open = Semaphore(MAX_OPEN)
 
     override suspend fun answer(method: HttpMethod, path: String, body: String?, rateKey: String): FeatureReply {
         if (path != PATH) return FeatureReply.error(HttpStatusCode.NotFound, "not_found", "Not found")
+        if (!open.tryAcquire()) return FeatureReply.error(HttpStatusCode.TooManyRequests, FeatureReply.BUSY, "This server is verifying other proofs")
+        try {
+            return check(body, rateKey)
+        } finally {
+            open.release()
+        }
+    }
+
+    private suspend fun check(body: String?, rateKey: String): FeatureReply {
         val proofs = body?.let(::parse) ?: return FeatureReply.error(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
         FeatureReply.refusal(allowance.admit(rateKey))?.let { return it }
         return lock.withLock {
@@ -55,13 +67,15 @@ class ZkVerifyFeature(
 
     override suspend fun info(): JsonObject? = null
 
-    override fun load(): FeatureLoad = allowance.load()
+    override fun load(): FeatureLoad = allowance.load().let { if (open.availablePermits == 0) FeatureLoad(it.capacity, it.capacity) else it }
 
     companion object {
         const val PATH = "/zk/v1/verify"
         /** A long zkPDF page has about sixty segments, a zkPassport answer at most a dozen proofs. */
         const val MAX_PROOFS = 96
         const val MAX_BODY = 4 shl 20
+        /** Requests of up to [MAX_BODY] each, on hosts with a heap of 256 MB. */
+        const val MAX_OPEN = 4
         private const val MAX_PROOF = 64 shl 10
         private const val MAX_KEY = 16 shl 10
         private const val PER_CLIENT = 60

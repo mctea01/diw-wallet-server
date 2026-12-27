@@ -64,7 +64,7 @@
 - `docker-image.yml` 的 `native` 與 `prover.yml` 的 `linux-x86_64`（`library`、`native`）要從 `ubuntu-latest` 改成 `ubuntu-24.04`：ubuntu-26.04 runner 用 amd64v3 套件，C 啟動檔把執行檔標成 x86-64-v3，程式庫也會連到 glibc 2.43。Workflow 已由使用者貼上。
 - GraalVM 原生執行檔只有 zkTLS 查驗（含回執）有端對端測試；其他需要原生程式庫的功能（`oprf`、`play-integrity`、`zkpassport`、`zkpdf`、`bonds_age_verify`）沒有對原生執行檔測試過。UniFFI 綁定的設定已完整，但這些功能自己的反射需求仍只靠 tracing agent。
 - OpenID4VP 轉送信箱：新增路由後的 GraalVM 原生中繼資料（`tools/native-metadata.sh`，需 GraalVM 21）尚未重新產生，原生執行檔版可能缺少這組路由用到的反射設定。
-- 網頁查驗端的新路由（`/api/zkpassport/sessions/{id}/forward`、`/api/vp/sessions/{id}/forward`、`/verify/age/qr.svg`、`/zk/v1/verify`）與 Longfellow：GraalVM 原生中繼資料尚未重新產生，原生執行檔未測試。
+- 網頁查驗端的新路由（`/api/zkpassport/sessions/{id}/forward`、`/api/vp/sessions/{id}/forward`、`/verify/age/qr.svg`、`/api/zkp/sessions/{id}/cancel`、`/zk/v1/verify`）與 Longfellow：GraalVM 原生中繼資料尚未重新產生，原生執行檔未測試。
 
 待實機驗收（由部署的人執行，沒有紀錄）：
 

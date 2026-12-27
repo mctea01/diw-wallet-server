@@ -152,6 +152,7 @@ object Forwardable {
             FeatureEndpoint(HttpMethod.Post, "/api/zkp/response/{id}", BondsAgeLimits().maxPackageBytes),
             FeatureEndpoint(HttpMethod.Get, "/api/zkp/sessions/{id}"),
             FeatureEndpoint(HttpMethod.Post, "/api/zkp/sessions/{id}/verdict", 16 shl 10),
+            FeatureEndpoint(HttpMethod.Post, "/api/zkp/sessions/{id}/cancel"),
         ),
         // Only federation members call it; this server's own web verifier asks through [ZkProofForwarding].
         ServerConfig.FEATURE_ZK_VERIFY to listOf(FeatureEndpoint(HttpMethod.Post, ZkVerifyFeature.PATH, ZkVerifyFeature.MAX_BODY)),

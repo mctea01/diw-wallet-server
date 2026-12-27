@@ -94,6 +94,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | POST | `/api/zkp/sessions` | 建立請求，回傳請求 QR 內容與輪詢權杖 |
 | POST | `/api/zkp/response/{id}` | 持有人送出證明包（上限 6 MB），回覆判定 |
 | GET | `/api/zkp/sessions/{id}?token=` | 狀態；轉送模式下回傳待驗的證明包；收到證明後附 `packageVersion`，是 1（Bonds 相容）時另附 `notice` 提示 |
+| POST | `/api/zkp/sessions/{id}/cancel?token=` | 取消查驗，不再接受證明，也不再占用名額 |
 | POST | `/api/zkp/sessions/{id}/verdict?token=` | 轉送模式下查驗方手機回傳判定，再轉給持有人 |
 
 - 轉送模式（預設）：主機不驗證，只把證明包交給建立請求的查驗方，再把判定交回持有人。證明包只含證明，不含出生日期；回覆後即丟棄。
@@ -337,7 +338,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 聯盟成員除了互信，也可以替彼此回應功能。可代理的有 `play-integrity`、`oprf`（一問一答）與 `zkpassport` 證明工作、`bonds-age` 年齡查驗工作階段（重運算，有工作狀態），以及 `zk-verify`（驗算 UltraHonk 證明，一問一答）。中繼、zkTLS、網頁查驗端、行動自然人憑證與轉送信箱綁定這台服務端的簽章根、DID、SP 帳號或連線，錢包信任的是這台的金鑰，改由別台回應會對不上，所以不代理。代理用功能原本的端點（3.5、3.8、3.9、3.12），另加 `GET /federation/v1/feature/<功能>` 回應該功能在 `/info` 的區塊（`playIntegrity`、`oprf`、`zkpassport`）。
 
-- `zk-verify`：`POST /zk/v1/verify`，內容是最多 96 個證明（`backend`、`vk`、`proof`、`publicInputs`，base64url，共 4 MB），回 `{"verified":true,"checked":<數量>}` 或 `{"verified":false,"failed":<序號>}`，無法驗算時回 503。只有 `federation_share` 含它且原生程式庫有 Barretenberg 的成員會回應，只接受成員的簽章請求；沒有 `features` 項目，也不列在 `/info` 的功能區塊。用途是網頁查驗端（3.6）：成員只回答證明是否有效，不知道查驗的內容，也不替請求端判斷信任。
+- `zk-verify`：`POST /zk/v1/verify`，內容是最多 96 個證明（`backend`、`vk`、`proof`、`publicInputs`，base64url，共 4 MB），回 `{"verified":true,"checked":<數量>}` 或 `{"verified":false,"failed":<序號>}`，無法驗算時回 503；一次只驗算一個請求，連同等待中的最多 4 個，超過時回 `busy`，記憶體用量才有上限。只有 `federation_share` 含它且原生程式庫有 Barretenberg 的成員會回應，只接受成員的簽章請求；沒有 `features` 項目，也不列在 `/info` 的功能區塊。用途是網頁查驗端（3.6）：成員只回答證明是否有效，不知道查驗的內容，也不替請求端判斷信任。
 - 代理是可選的：不設定 `federation_forward`、`federation_share` 時服務端完全照原本的方式運作。
 - 順序（`federation_forward_order`）：`local`（預設）時，本機有的功能直接在本機回應，只有本機沒有、本機回 5xx 或本機滿載（回 429 `busy`）時才交給聯盟，平常不產生網路傳輸；`federation` 時 Play Integrity 與 OPRF 先交給聯盟分配（見下方「分配」），沒有成員回應才確認本機有沒有這個功能。有工作狀態的 `zkpassport`、`bonds-age` 本機有啟用時先在本機處理，只有本機滿載時新工作才交給聯盟（該功能要列在 `federation_forward`）；交出去的工作之後的查詢與取消，由本機轉給建立它的成員。
 - 轉出（`federation_forward`）：錢包呼叫的功能列在這裡時，服務端先以自己的規則核對錢包（該功能的權杖，`play_integrity_public`；Bonds 年齡查驗本來就開放），需要交給聯盟時依序轉給：建立該工作或工作階段的成員（依建立時回應的 `id`、`sessionId` 記住一小時，且只在它仍登錄、仍分享該功能時）、分享該功能的下級、`federation_forward_anchors`（未設定時為 `federation_authority_hints`）；前一個連不上、回 5xx、401、403 或 404（OPRF 的 `unknown_key` 除外，它照原樣回給錢包）或 429 `busy` 就換下一個，這就是替代錨點。成員都滿載時把 `busy` 回給錢包（錢包顯示忙碌，可稍後再試）；全部失敗時，本機有這個功能就自己回應並加標頭 `DIW-Federation-Fallback: local`（暫時自行回應），沒有就回 503 `federation_unavailable`。

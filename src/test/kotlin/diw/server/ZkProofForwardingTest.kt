@@ -46,6 +46,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -122,6 +123,20 @@ class ZkProofForwardingTest {
         assertEquals("""{"verified":false,"failed":1}""", answer { it.vk!![0] != 2.toByte() }.body)
         assertEquals(HttpStatusCode.ServiceUnavailable, answer { null }.status)
         assertEquals(HttpStatusCode.BadRequest, ZkVerifyFeature { true }.answer(HttpMethod.Post, ZkVerifyFeature.PATH, "{}", "a").status)
+    }
+
+    @Test
+    fun aFullMemberSaysItIsBusyInsteadOfKeepingMoreProofs() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val feature = ZkVerifyFeature { gate.await(); true }
+        suspend fun answer() = feature.answer(HttpMethod.Post, ZkVerifyFeature.PATH, ZkVerifyFeature.body(listOf(proof(1))), "a")
+        val held = List(ZkVerifyFeature.MAX_OPEN) { async(start = CoroutineStart.UNDISPATCHED) { answer() } }
+        assertTrue(feature.load().full)
+        assertTrue(answer().busy)
+        gate.complete(Unit)
+        held.forEach { assertEquals(HttpStatusCode.OK, it.await().status) }
+        assertFalse(feature.load().full)
+        assertEquals(HttpStatusCode.OK, answer().status)
     }
 
     @Test
