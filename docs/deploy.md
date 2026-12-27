@@ -1,31 +1,32 @@
 # 部署
 
-性質：現行。怎麼把服務端跑起來；各功能要設哪些值、哪些是 secret 見 [configuration.md](configuration.md)，設計與理由見 [DESIGN.md](DESIGN.md) 第 5 節，部署驗收的進度見 [STATUS.md](STATUS.md)。
+性質：現行。怎麼把服務端跑起來；各功能要設哪些值、哪些是 secret 見 [configuration.md](configuration.md)，信任聯盟見 [federation.md](federation.md)，設計與理由見 [DESIGN.md](DESIGN.md) 第 5 節，部署驗收的進度見 [STATUS.md](STATUS.md)。
 
-## 0. 選哪一種
+## 選哪一種
 
 | 方式 | 適合 | 原生證明程式庫 | 磁碟 | 費用 |
 |---|---|---|---|---|
-| 容器（compose 加 Caddy） | 有一台 VPS，想一行指令更新 | 映像內建完整版（需 CPU 支援 x86-64-v2） | 保存 | 主機費用 |
-| systemd（不用容器） | 小型或較舊的 VPS、不想裝 Docker | 發行檔內附完整版與相容版，自動選擇 | 保存 | 主機費用 |
-| Google Cloud Run | 沒有主機、用量少 | 映像內建完整版 | 不保存，金鑰放設定 | 用量計費，個人用量通常免費 |
-| Cloudflare Containers | 已在用 Cloudflare | 映像內建完整版 | 不保存，金鑰放設定 | Workers Paid 每月 5 美元起 |
-| 臨時證明器 `diw-server prover` | 只想在家用電腦替自己的手機產生 zkPassport 證明 | 內建 | 不需要 | 無 |
+| [容器](#3-容器建議)（compose 加 Caddy） | 有一台 VPS，想一行指令更新 | 映像內建完整版（需 CPU 支援 x86-64-v2） | 保存 | 主機費用 |
+| [systemd](#4-不用容器systemd)（不用容器） | 小型或較舊的 VPS、不想裝 Docker | 發行檔內附完整版與相容版，自動選擇 | 保存 | 主機費用 |
+| [Google Cloud Run](#5-google-cloud-run不需主機) | 沒有主機、用量少 | 映像內建完整版 | 不保存，金鑰放設定 | 用量計費，個人用量通常免費 |
+| [Cloudflare Containers](#6-cloudflare-containers不需主機) | 已在用 Cloudflare | 映像內建完整版 | 不保存，金鑰放設定 | Workers Paid 每月 5 美元起 |
+| [臨時證明器](#9-臨時證明器) `diw-server prover` | 只想在家用電腦替自己的手機產生 zkPassport 證明 | 內建 | 不需要 | 無 |
 
 1 GB 的 VPS 用相容版也能跑中繼、zkTLS 查驗主機、OPRF、Play Integrity、網頁查驗端與 OpenID4VP 轉送信箱；只有 zkPassport 證明器與 zkPDF 需要完整版與較大的記憶體（第 7 節）。
 
 ## 1. 需求
 
+自架主機（容器或 systemd）需要：
 
-- 一個網域，DNS 已指向主機（Cloud Run、Cloudflare 可用平台提供的網址）。
-- 對外開放 80 與 443 連接埠（自架主機）。
-- 1 GB 記憶體即可，建議另加 1 GB swap。
+- 一個網域，DNS 已指向主機。
+- 對外開放 80 與 443 連接埠。TLS 憑證由 Caddy 自動向 Let's Encrypt 申請與更新，不需要手動操作。
+- x86_64 Linux，1 GB 記憶體，建議另加 1 GB swap。
 
-TLS 憑證由 Caddy 自動向 Let's Encrypt 申請與更新，不需要手動操作。
+Cloud Run 與 Cloudflare 自己處理 TLS，可用平台提供的網址。
 
-## 2. 一份設定檔，所有部署方式共用
+## 2. 設定檔
 
-所有部署方式都讀同一份 `server.conf`，格式是 `DIW_<鍵>=值`，同時是 systemd 的 EnvironmentFile、compose 的 `env_file`、Cloud Run 的 Secret 與 Cloudflare 的 secret。範本是 [deploy/server.conf.example](deploy/server.conf.example)，由程式的設定清單產生（`diw-server config-template`），測試會檢查範本、各部署檔與程式一致。
+所有部署方式都讀同一份 `server.conf`，格式是 `DIW_<鍵>=值`，同時是 systemd 的 EnvironmentFile、compose 的 `env_file`、Cloud Run 的 Secret 與 Cloudflare 的 secret。範本是 [deploy/server.conf.example](../deploy/server.conf.example)，由程式的設定清單產生（`diw-server config-template`），測試會檢查範本、各部署檔與程式一致。
 
 ```sh
 cp deploy/server.conf.example server.conf   # 至少改 DIW_PUBLIC_URL；也可從 deploy/examples/ 的範例開始
@@ -36,7 +37,7 @@ chmod 600 server.conf                       # 含金鑰或權杖時
 - 同名的環境變數會覆寫設定檔。設定檔中的未知鍵會讓服務拒絕啟動，打錯字不會被默默忽略。
 - `diw-server config` 印出實際生效的設定（金鑰與權杖只顯示 `<set>`）與設定摘要；`/info` 的 `settingsSha256` 是同一個摘要，不含部署相關的鍵與秘密。把同一份設定部署到不同平台後，摘要相同就代表設定完全一致。
 
-### 升級後的設定檔
+### 2.1 升級後更新設定檔
 
 服務端加入新功能時，舊的 `server.conf` 照樣可以啟動（新設定都有預設值），不必重新設定。`diw-server config-upgrade` 把舊檔改寫成新版範本的版面：
 
@@ -64,9 +65,9 @@ chmod 600 server.conf                       # 含金鑰或權杖時
 
 只想檢查不改寫時用 `diw-server config-upgrade --check`（檔案需要更新時結束碼為 1）。不想讓啟動自動改寫時在設定檔加上 `DIW_CONFIG_UPGRADE=off`，啟動時只記錄提醒。設定檔中有這一版不讀的鍵時，啟動不會自動改寫，照舊拒絕啟動並說明哪一行，以免打錯字被默默註解掉；確認後用 `config-upgrade` 手動改寫。
 
-更早的版本：舊的 `/etc/diw-server/server.conf`（小寫 `key=value`）照樣可讀。compose 不再從 `.env` 讀服務設定，請把設定移到 `server.conf`：`DIW_DOMAIN=diw.example.org` 改為 `DIW_PUBLIC_URL=https://diw.example.org`，其他鍵照抄（`DIW_` 前綴、大寫）；`.env` 只剩映像版本與記憶體上限。Cloud Run 與 Cloudflare 原本分開的環境變數與 secret，改為整份 `server.conf` 一個 secret。
+0.4 以前的設定：小寫 `key=value` 的 `/etc/diw-server/server.conf` 照樣可讀。compose 原本寫在 `.env` 的服務設定要移到 `server.conf`（`DIW_DOMAIN=diw.example.org` 改為 `DIW_PUBLIC_URL=https://diw.example.org`，其他鍵照抄），`.env` 只剩映像版本與記憶體上限；Cloud Run 與 Cloudflare 分開的環境變數與 secret 改為整份 `server.conf` 一個 secret。
 
-## 3. 方式一：容器（建議）
+## 3. 容器（建議）
 
 ```sh
 git clone https://github.com/mctea01/diw-wallet-server && cd diw-wallet-server
@@ -78,11 +79,11 @@ docker compose up -d
 - 兩個容器都讀 `server.conf`：服務讀全部設定，Caddy 只用 `DIW_PUBLIC_URL` 與 `DIW_ACME_EMAIL`。服務的健康檢查通過後，Caddy 才會啟動。
 - 查看狀態：`docker compose ps`。查看紀錄：`docker compose logs`。更新：`docker compose pull && docker compose up -d`。
 - 啟用 zkTLS 查驗主機（各功能的設定見 [configuration.md](configuration.md)）：在 `server.conf` 設 `DIW_FEATURES=relay,zktls,bonds-age`，執行 `docker compose run --rm server hash-token` 輸入自訂的權杖（至少 16 字元），把印出的值填進 `DIW_ZKTLS_TOKEN_SHA256`，再 `docker compose up -d`。簽章金鑰會自動產生在 `server-data` volume，請備份其中的 `signing.pem`（`docker compose cp server:/var/lib/diw-server/signing.pem .`）。
-- 原生映像（實驗）：在 `.env` 設 `DIW_VERSION=<版本>-native`，其他不變，見下方「原生執行檔」。
+- 原生映像（實驗）：在 `.env` 設 `DIW_VERSION=<版本>-native`，其他不變，見第 8 節。
 
-## 4. 方式二：不用容器（systemd）
+## 4. 不用容器（systemd）
 
-1. 安裝 [Caddy](https://caddyserver.com/docs/install)。不需要另外安裝 Java：Release 的 `diw-server-<版本>.tar` 附精簡的 Java 執行環境（`runtime/`）。只有 x86_64 Linux 主機可用；glibc 2.28 以上的系統都能執行，原生證明程式庫的需求見下方「小型或較舊的主機」。
+1. 安裝 [Caddy](https://caddyserver.com/docs/install)。不需要另外安裝 Java：Release 的 `diw-server-<版本>.tar` 附精簡的 Java 執行環境（`runtime/`）。只有 x86_64 Linux 主機可用；glibc 2.28 以上的系統都能執行，原生證明程式庫的需求見第 7 節。
 2. 解壓到 `/opt/diw-server`：
    ```sh
    mkdir -p /opt/diw-server
@@ -108,7 +109,7 @@ docker compose up -d
 
 服務當掉時，systemd 會自動重啟它；紀錄寫進 journald（`journalctl -u diw-server`）。第一次啟動時會在資料目錄建立類別快取（`diw-server.jsa`），之後啟動時間約減半。
 
-## 5. 方式三：Google Cloud Run（不需主機）
+## 5. Google Cloud Run（不需主機）
 
 Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個體，只在使用時計費，個人用量通常在免費額度內。
 
@@ -153,7 +154,7 @@ Cloud Run 自己處理 TLS，不用 Caddy；沒有連線時縮到 0 個執行個
 
 ### 5.1 聯盟的重運算（zkPassport 與 zkPDF 證明）
 
-常駐的小主機當信任聯盟的上級，Cloud Run 替它產生 zkPassport 證明，也直接替錢包產生 zkPDF 證明（設定的關係見 [configuration.md](configuration.md) 5.2）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
+常駐的小主機當信任聯盟的上級，Cloud Run 替它產生 zkPassport 證明，也直接替錢包產生 zkPDF 證明（聯盟的角色與轉送見 [federation.md](federation.md) 第 5、7 節）。改用 [deploy/cloudrun/compute.yaml](../deploy/cloudrun/compute.yaml)，不要用 `service.yaml`：證明在請求回應之後才在背景執行，預設的計費方式這時不給 CPU，而且 1 vCPU、1 GiB 不夠。
 
 1. 存放區同第 5 節第 1 步。網址就是這台在聯盟中的身分，之後改名要重新登錄，所以先決定：自己的子網域（見下方「自己的網域」），或部署前就能算出的 `https://diw-compute-<專案編號>.<區域>.run.app`。
 2. `keygen /out/federation.pem https://<網址> federation` 產生聯盟金鑰，記下印出的指紋。`server.conf`：
@@ -210,7 +211,7 @@ DIW_FEDERATION_SHARE=zkpassport,bonds-age,zk-verify
 - 縮到 0 之後的第一次請求可能逾時（小主機讀取下級資料的上限是 3 秒，轉送是 10 秒），約一分鐘後重試。
 - 年齡查驗通常由手機驗證，小主機只轉送，不必移到 Cloud Run。要在服務端驗證時，才在 Cloud Run 加 `bonds-age` 與 `DIW_BONDS_AGE_VERIFY=true`；每次冷啟動會重新下載約 0.9 GB 的驗證金鑰。
 
-## 6. 方式四：Cloudflare Containers（不需主機）
+## 6. Cloudflare Containers（不需主機）
 
 Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是同一個映像。需要 Workers Paid 方案（每月 5 美元，含 25 GiB-小時記憶體與 375 vCPU-分鐘），閒置後容器休眠，不計執行費用。部署檔在 `deploy/cloudflare/`。
 
@@ -255,17 +256,16 @@ Cloudflare Containers 以 Worker 加 Durable Object 轉送到容器，跑的是�
 
 ## 8. 原生執行檔（實驗）
 
-CI 另外以 GraalVM native-image 建出原生執行檔：Release 的 `diw-server-<版本>-native`（x86_64 Linux，需要 glibc 2.34 以上，例如 Ubuntu 22.04、Debian 12，任何 x86_64 CPU；更舊的系統請用 JVM 版。啟動時出現「CPU ISA level is lower than required」表示執行檔在 amd64v3 主機上建置，建置的 `checkNativeIsa` 會擋下這種檔案）與映像 `ghcr.io/mctea01/diw-wallet-server:<版本>-native`。功能、設定、資料目錄與指令都和 JVM 版相同，只換掉執行方式：
+不需 Java 的版本：Release 的 `diw-server-<版本>-native`（x86_64 Linux、glibc 2.34 以上，例如 Ubuntu 22.04、Debian 12）與映像 `ghcr.io/mctea01/diw-wallet-server:<版本>-native`。設定、資料目錄與指令都和 JVM 版相同；哪些功能測試過見 [STATUS.md](STATUS.md)，遇到問題時改回同版本的 JVM 版即可，設定不必改。
 
-- 實測（4 核心開發機，只開中繼）：從啟動到 `/healthz` 可回應約 0.17 秒，啟動後 RSS 約 79 MB；JVM 版加類別快取為 0.8 秒、103 MB。冷啟動計費的 Cloud Run、Cloudflare 與 1 GB 主機最有感。
-- zkTLS 查驗主機的原生程式庫（tlsn）同樣以 JNA 載入，端對端測試（持有人透過原生服務端完成網頁證明）通過。
-- 不用 JVM 時，`JAVA_OPTS` 與類別快取設定沒有作用。systemd 使用時把 `bin/diw-server` 換成原生執行檔即可。
-- JVM 版仍是預設，原生版遇到問題時改回同版本的 JVM 映像即可，設定不必改。
-- 簽章演算法：BouncyCastle 以反射建立演算法類別，建置時由 `BouncyCastleFeature` 全部登錄。0.5.29（含）以前的原生版缺少這些類別，網頁查驗的電子護照被動驗證與 RFC 3161 時戳一律顯示簽章無效，請更新。`diw-server crypto-check` 不需設定檔，以自製的 SOD（RSA、RSA-PSS、P-256、P-384、brainpool）與時戳檢查實際執行的版本，任何一項失敗就以結束碼 1 結束。
+- 啟動約 0.17 秒、記憶體約 79 MB（JVM 版加類別快取為 0.8 秒、103 MB；4 核心開發機、只開中繼），冷啟動計費的平台與 1 GB 主機最有感。
+- systemd 使用時把 `bin/diw-server` 換成原生執行檔。`JAVA_OPTS` 與類別快取設定沒有作用。
+- `diw-server crypto-check` 不需設定檔，檢查實際執行的版本能否驗證各種簽章演算法，任何一項失敗就以結束碼 1 結束。0.5.29（含）以前的原生版驗不了電子護照與 RFC 3161 時戳的簽章，請更新。
+- 啟動時出現「CPU ISA level is lower than required」時，請換用較新版本的執行檔。
 
-## 9. 臨時證明器下載與執行
+## 9. 臨時證明器
 
-Release 附有 `diw-server prover` 可直接執行的版本，原生證明程式庫已含 zkPassport 需要的 UltraHonk：
+在家用電腦替自己的手機產生證明，不需設定檔與權杖。Release 附有可直接執行的版本，原生證明程式庫已包含在內：
 
 | 檔案 | 系統 | 需求 |
 | --- | --- | --- |

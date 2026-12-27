@@ -135,7 +135,7 @@ DIW_PUBLIC_URL=https://diw.example.org
 # DIW_FEDERATION_SUBORDINATES_FILE=
 # Validity of the statements this server signs. Default: 24.
 # DIW_FEDERATION_LIFETIME_HOURS=24
-# JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/configuration.md 5.3); serves the Trust Mark, status and list endpoints.
+# JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/federation.md 8.1); serves the Trust Mark, status and list endpoints.
 # DIW_FEDERATION_TRUST_MARKS_FILE=
 # JSON file of keys this server no longer signs with (diw-server federation-retire prints an entry); serves the historical keys endpoint.
 # DIW_FEDERATION_HISTORICAL_KEYS_FILE=

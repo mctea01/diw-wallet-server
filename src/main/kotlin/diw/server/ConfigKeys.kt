@@ -107,7 +107,7 @@ object ConfigKeys {
             ConfigKey("federation_lifetime_hours", "24", "Validity of the statements this server signs."),
             ConfigKey(
                 "federation_trust_marks_file", null,
-                "JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/configuration.md 5.3); serves the Trust Mark, status and list endpoints.",
+                "JSON file of the Trust Marks this server issues and, for a Trust Anchor, their other issuers and owners (docs/federation.md 8.1); serves the Trust Mark, status and list endpoints.",
             ),
             ConfigKey("federation_historical_keys_file", null, "JSON file of keys this server no longer signs with (diw-server federation-retire prints an entry); serves the historical keys endpoint."),
             ConfigKey(
