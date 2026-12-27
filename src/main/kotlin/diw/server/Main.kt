@@ -8,10 +8,12 @@ import diw.wallet.core.status.W3cStatusChecker
 import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.profile.twdiw.TwdiwTrustList
 import diw.wallet.core.trust.DidTrust
+import diw.wallet.core.zk.LongfellowZk
 import diw.wallet.core.zk.OpenAcAgeVerifier
 import diw.wallet.core.zk.OpenAcProfile
 import diw.wallet.core.trust.BuiltInAnchors
 import diw.wallet.core.zk.ZkBackend
+import diw.wallet.core.zk.ZkBrowserProof
 import diw.wallet.core.zk.ZkTemplatePack
 import org.multipaz.crypto.EcPublicKey
 import diw.wallet.core.zk.ZkNativeStatus
@@ -28,7 +30,9 @@ import diw.wallet.core.zkpassport.ZkPassportProver
 import diw.wallet.core.zkpassport.JvmZkPassportVerifier
 import diw.wallet.core.zkpassport.ZkPassportConfig
 import diw.wallet.core.zk.native.BundledZkComponent
+import diw.wallet.core.zk.native.bindings.ultrahonkVerify
 import diw.wallet.core.zk.native.bindings.zkpassportLegacyBackend
+import diw.wallet.core.zkpassport.ZkPassportPlatformApp
 import diw.wallet.core.zktls.ZkTlsTransport
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -59,6 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.multipaz.storage.ephemeral.EphemeralStorage
 import kotlinx.serialization.json.putJsonArray
 import org.slf4j.LoggerFactory
@@ -76,18 +81,18 @@ private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEA
 
 /**
  * Loads the native library (the configured native_library, else the bundled variant that suits this host) and
- * returns its backends; on failure logs each variant's reason and returns none.
+ * returns what it offers; on failure logs each variant's reason and returns null.
  */
-fun loadNative(config: ServerConfig): Set<ZkBackend> {
+fun loadNative(config: ServerConfig): ZkNativeStatus? {
     config.nativeLibrary?.let { System.setProperty(ZkNative.LIBRARY_PROPERTY, it.absolutePath) }
     val directory = File(config.dataDir, "native").apply { mkdirs() }
     val result = loadZkNative(directory)
     if (result !is ZkResult.Ok) {
         log.warn("Native library not loaded: {}", ZkNative.loadFailure ?: "self test failed")
-        return emptySet()
+        return null
     }
     log.info("Native library {} ({})", ZkNative.variant ?: "android", result.value.backends.map { it.name.lowercase() }.sorted())
-    return result.value.backends
+    return result.value
 }
 
 /**
@@ -121,6 +126,8 @@ class Server(
     zkPassportAvailable: Boolean? = null,
     /** Replaces the zkPDF prover (tests without the native library). */
     zkPdfEngine: ZkPdfEngine? = null,
+    /** Replaces the native check of one UltraHonk proof for other members (tests without the native library). */
+    private val proofVerifier: (suspend (ZkBrowserProof) -> Boolean?)? = null,
     /** SHA-256 of the TLS certificate diw-server prover serves, carried in its pairing codes for the wallet to pin. */
     zkPassportCertificateSha256: ByteArray? = null,
 ) {
@@ -135,9 +142,11 @@ class Server(
      */
     val needsNative: Boolean = config.features.any { it in NATIVE_FEATURES } ||
         (ServerConfig.FEATURE_BONDS_AGE in config.features && config.bondsAgeVerify) ||
-        (ServerConfig.FEATURE_VERIFIER in config.features && config.verifierZk)
+        (ServerConfig.FEATURE_VERIFIER in config.features && config.verifierZk) || ServerConfig.FEATURE_ZK_VERIFY in config.federation.share
 
-    private val native = if (!needsNative) emptySet() else loadNative(config)
+    private val nativeStatus = if (!needsNative) null else loadNative(config)
+
+    private val native = nativeStatus?.backends.orEmpty()
 
     /** Native proof backends found at start, by name; empty when the library is absent or not needed. */
     val nativeBackends: List<String> = native.map { it.name.lowercase() }.sorted()
@@ -211,6 +220,10 @@ class Server(
         oprf?.let { put(ServerConfig.FEATURE_OPRF, OprfFeature(it)) }
         integrity?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, IntegrityFeature(it)) }
         config.playIntegrityUpstream?.let { put(ServerConfig.FEATURE_PLAY_INTEGRITY, UpstreamIntegrityFeature(it, config.playIntegrityLimits)) }
+        // Shared with members only, and only by a server whose library has Barretenberg.
+        if (ServerConfig.FEATURE_ZK_VERIFY in config.federation.share && (proofVerifier != null || ZkBackend.NOIR_ULTRAHONK in native)) {
+            put(ServerConfig.FEATURE_ZK_VERIFY, ZkVerifyFeature(verify = proofVerifier ?: ::verifyProof))
+        }
     }
 
     /** Request forwarding inside the federation, when this server forwards or shares a feature. */
@@ -281,7 +294,37 @@ class Server(
 
     /** Zero-knowledge checks of the web verifier (verifier_zk); zkPDF keeps the full CRS when this server also proves. */
     val verifierZk: VerifierZk? = if (!verifierZkEnabled) null else
-        VerifierZk(zkAssets, { ultraHonk }, withCrs = provesHere)
+        VerifierZk(zkAssets, { ultraHonk }, withCrs = provesHere, statementReady = { statementChecks })
+
+    /** The native library checks everything about a zkPDF or zkPassport answer but the proofs. */
+    private val statementChecks = nativeStatus?.statementChecks == true
+
+    /**
+     * The web verifier's proofs verified by a federation member (zk-verify in federation_forward), while the library
+     * here has no UltraHonk; a server that has it always verifies itself.
+     */
+    val proofForwarding: ZkProofForwarding? = forwarder?.takeIf { verifierZk != null && !ultraHonk && statementChecks && ServerConfig.FEATURE_ZK_VERIFY in config.federation.forward }
+        ?.let { ZkProofForwarding(it) }
+
+    /** How the web verifier can check Bonds' age proofs: here, through a federation member, or (null) not at all. */
+    val webAge: WebAge? get() = when {
+        verifierIdentity == null -> null
+        bondsAge?.serverVerification == true -> WebAge.HERE
+        bondsAge == null && forwarder != null && ServerConfig.FEATURE_BONDS_AGE in config.federation.forward -> WebAge.MEMBER
+        else -> null
+    }
+
+    /** Longfellow for the web verifier's mdoc proofs (`mso_mdoc_zk`); its library loads with verifier_zk only. */
+    val longfellow: LongfellowZk? = if (!verifierZkEnabled) null else LongfellowZk(System.getProperty("os.name", "").orEmpty())
+
+    /** Whether one UltraHonk proof verifies under its key; null while its Barretenberg is not ready here. */
+    private suspend fun verifyProof(p: ZkBrowserProof): Boolean? = withContext(Dispatchers.IO) {
+        val legacy = p.backend == ZkBrowserProof.BB5
+        val crs = if (provesHere) crsDirectory() ?: return@withContext null else null
+        if (!ultraHonk || (legacy && !legacyReady())) return@withContext null
+        runCatching { ultrahonkVerify(legacy, p.vk ?: return@withContext null, p.proof, p.publicInputs, crs?.absolutePath) }
+            .onFailure { log.warn("Proof check for a federation member failed: {}", it.javaClass.simpleName) }.getOrNull()
+    }
 
     @Volatile private var legacyOpened = false
 
@@ -375,7 +418,8 @@ class Server(
             if (config.signingGenerate || file.isFile) SigningIdentity.load(file, config.publicUrl, generate = true) else SigningIdentity.create(config.publicUrl)
         }
         StandardVerifier(config.publicUrl, config.verifier, x509, identity,
-            VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf))
+            VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf, longfellow?.repository),
+            longfellow?.takeIf { it.unavailableReason == null }, proofForwarding)
     }
 
     /**
@@ -388,6 +432,7 @@ class Server(
             crsDirectory = { if (provesHere) crsDirectory() else null },
             nativeReady = { ultraHonk && (!provesHere || crsDirectory() != null) },
             legacyReady = { legacyReady() },
+            statementReady = { statementChecks },
         ),
         config.publicUrl, config.verifierName, config.verifier,
         config = {
@@ -403,7 +448,15 @@ class Server(
             )
         },
         jobs,
-        available = { ultraHonk },
+        available = { ultraHonk || proofForwarding != null },
+        forwarding = proofForwarding,
+        platformApps = {
+            featureInfo(ServerConfig.FEATURE_PLAY_INTEGRITY)?.let { block ->
+                val app = (block["appId"] as? JsonPrimitive)?.content
+                val hash = (block["keyHash"] as? JsonPrimitive)?.content
+                if (app != null && hash != null) listOf(ZkPassportPlatformApp(app, hash)) else null
+            }.orEmpty()
+        },
     )
 
     /**
@@ -441,7 +494,10 @@ class Server(
         if (oprf != null && oprf.publicKey == null) log.warn("The oprf feature is set but the native library has no OPRF")
         if (integrity != null && integrity.keyHash == null) log.warn("The play-integrity feature is set but the native library cannot hash its key")
         verifierZk?.let { zk ->
-            if (!ultraHonk) log.warn("verifier_zk is set but the native library has no UltraHonk; zero-knowledge proofs are not checked")
+            if (proofForwarding != null) {
+                log.info("Zero-knowledge proofs of the web verifier are verified by federation members once its user agrees")
+                scope.launch(Dispatchers.IO) { zk.install() }
+            } else if (!ultraHonk) log.warn("verifier_zk is set but the native library has no UltraHonk; zero-knowledge proofs are not checked")
             else scope.launch(Dispatchers.IO) { zk.install() }
             if (!ZkWebAssets.available) log.warn("verifier_zk is set but this build has no browser verifiers (web/zk); the page offers no browser check")
         }
@@ -582,7 +638,7 @@ fun Application.module(server: Server) {
         }
         server.relay?.let { relayRoutes(it) }
         server.bondsAge?.let { bondsAgeRoutes(it, server.config.bondsAge, server.forwarder) }
-        server.verifier?.let { verifierRoutes(it, server.standardVerifier, server.config.verifierAccessToken, server.verifierZk, server.zkPassportWeb) }
+        server.verifier?.let { verifierRoutes(it, server.standardVerifier, server.config.verifierAccessToken, server.verifierZk, server.zkPassportWeb, server.proofForwarding) { server.webAge } }
         server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes) }
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }

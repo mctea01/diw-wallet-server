@@ -18,6 +18,7 @@ import org.multipaz.documenttype.knowntypes.DrivingLicense
 import org.multipaz.documenttype.knowntypes.EUPersonalID
 import org.multipaz.documenttype.knowntypes.PhotoID
 import org.multipaz.revocation.CachingRevocationChecker
+import org.multipaz.mdoc.zkp.ZkSystemRepository
 import org.multipaz.storage.ephemeral.EphemeralStorage
 import java.io.File
 import kotlin.time.Instant
@@ -56,13 +57,17 @@ object VerifierTrust {
         WalletTransactionTypes.all.forEach { addTransactionType(it) }
     }
 
-    /** [zkPdf] checks the zkPDF evidence of document-derived credentials (verifier_zk); null leaves it unchecked. */
+    /**
+     * [zkPdf] checks the zkPDF evidence of document-derived credentials (verifier_zk); null leaves it unchecked.
+     * [zkMdoc] verifies Longfellow proofs of mdoc claims (`mso_mdoc_zk`); null refuses the format.
+     */
     fun presentationVerifier(
         http: HttpClient,
         didTrust: DidTrust,
         trust: TrustRegistry,
         checkStatus: Boolean,
         zkPdf: ZkPdfContext? = null,
+        zkMdoc: ZkSystemRepository? = null,
     ): PresentationVerifier {
         // Chip files of a Photo ID and document-derived evidence are judged by the same registry, without fetching.
         val documentTrust = object : DocumentTrustSource {
@@ -74,6 +79,7 @@ object VerifierTrust {
             didResolver = DidResolver(http),
             documentTrust = documentTrust,
             zkPdf = zkPdf,
+            zkSystemRepository = zkMdoc,
             didTrust = didTrust,
         )
     }

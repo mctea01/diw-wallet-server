@@ -23,7 +23,12 @@ import diw.wallet.core.verifier.VerifierSession
 import diw.wallet.core.verifier.declaration.DidJwsSigner
 import diw.wallet.core.verifier.declaration.JwsSigner
 import diw.wallet.core.verifier.declaration.x509HashClientId
+import diw.wallet.core.zk.LongfellowZk
 import diw.wallet.core.zk.ZkBrowserProof
+import diw.wallet.core.zk.ZkProofCheck
+import diw.wallet.core.zk.ZkProofChecker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -87,7 +92,7 @@ object WalletLinks {
     /** Links for a standard OpenID4VP 1.0 request, in the order the page shows them, for the [formats] it asks for. */
     fun standard(clientId: String, requestUri: String, formats: Set<String>): List<WalletLink> {
         val q = query(clientId, requestUri)
-        val mdoc = "mso_mdoc" in formats
+        val mdoc = "mso_mdoc" in formats || StandardAsk.MDOC_ZK in formats
         val sdJwt = formats.any { it == "dc+sd-jwt" || it == "vc+sd-jwt" }
         val w3c = formats.any { it in PresentationVerifier.JWT_VC_FORMATS || it in PresentationVerifier.LDP_FORMATS }
         return buildList {
@@ -269,7 +274,7 @@ object VerifierPresets {
         VerifierPreset("w3c-jwt", "w3c", "w3c_jwt", "dcql", w3c("jwt_vc_json"), typeInput = true),
         VerifierPreset("w3c-ldp", "w3c", "w3c_ldp", "dcql", w3c("ldp_vc"), typeInput = true),
         VerifierPreset("twdiw", "twdiw", "twdiw", "twdiw"),
-        VerifierPreset("moica", "twdiw", "moica", "moica"),
+        VerifierPreset("moica", "twdiw", "moica", "moica", catalog = "bonds-national-id"),
         VerifierPreset("custom", "custom", "custom", "dcql", sdJwt("urn:eudi:pid:1", listOf("given_name"))),
     )
 
@@ -284,8 +289,16 @@ object VerifierPresets {
         put("id", "zkpassport"); texts(language, "passport", "zkpassport"); put("kind", "zkpassport")
     }
 
-    fun json(language: String = VerifierText.DEFAULT): JsonArray = buildJsonArray {
-        all.forEach { p ->
+    /** The driving licence's "over 18" as a Longfellow proof, offered when this server can verify one ([query]). */
+    fun mdocZkAge(query: JsonObject) = VerifierPreset("mdl-age18-zk", "mdl", "age18_zk", "dcql", query)
+
+    /** Bonds' zero-knowledge age proof; [forwarded] when a federation member takes the proof and verifies it. */
+    fun age(language: String, forwarded: Boolean): JsonObject = buildJsonObject {
+        put("id", "zk-age"); texts(language, "bonds", "zk_age"); put("kind", "age"); put("forwarded", forwarded)
+    }
+
+    fun json(language: String = VerifierText.DEFAULT, more: List<VerifierPreset> = emptyList()): JsonArray = buildJsonArray {
+        all.flatMap { p -> if (p.id == "mdl-age18") listOf(p) + more else listOf(p) }.forEach { p ->
             addJsonObject {
                 put("id", p.id); texts(language, p.group, p.text); put("kind", p.kind)
                 p.dcql?.let { put("dcql", it) }
@@ -323,11 +336,14 @@ data class StandardAsk(
     val bondsRule: DerivedRule? = null,
     /** The language the page showed when it asked. */
     val language: String = VerifierText.DEFAULT,
+    /** Whether proofs this server cannot verify may go to a federation member. */
+    val forward: ForwardChoice = ForwardChoice.ASK,
 ) {
     val formats: Set<String> get() = (dcql["credentials"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("format") }.toSet()
 
     companion object {
-        val FORMATS = setOf("mso_mdoc", "dc+sd-jwt", "vc+sd-jwt") + PresentationVerifier.JWT_VC_FORMATS + PresentationVerifier.LDP_FORMATS
+        const val MDOC_ZK = "mso_mdoc_zk"
+        val FORMATS = setOf("mso_mdoc", MDOC_ZK, "dc+sd-jwt", "vc+sd-jwt") + PresentationVerifier.JWT_VC_FORMATS + PresentationVerifier.LDP_FORMATS
         val PREFIXES = listOf("x509_san_dns", "x509_hash", "decentralized_identifier")
         private val ID = Regex("^[A-Za-z0-9_-]{1,40}$")
         const val MAX_QUERIES = 8
@@ -342,7 +358,7 @@ data class StandardAsk(
             credentials.forEach { q ->
                 require(ID.matches(q.str("id").orEmpty())) { "Query ids are letters, digits, _ and -" }
                 require(q.str("format") in FORMATS) { "Unsupported format ${q.str("format")}" }
-                if (q.str("format") == "mso_mdoc") require(q["meta"].let { it is JsonObject && it.str("doctype_value") != null }) { "An mdoc query needs meta.doctype_value" }
+                if (q.str("format") == "mso_mdoc" || q.str("format") == MDOC_ZK) require(q["meta"].let { it is JsonObject && it.str("doctype_value") != null }) { "An mdoc query needs meta.doctype_value" }
                 if (q.str("format") == "dc+sd-jwt" || q.str("format") == "vc+sd-jwt") {
                     require((q["meta"] as? JsonObject)?.get("vct_values").let { v -> v is JsonArray && v.isNotEmpty() && v.all { it is JsonPrimitive && it.isString } }) {
                         "An SD-JWT VC query needs meta.vct_values"
@@ -359,7 +375,7 @@ data class StandardAsk(
             val clean = { s: String?, max: Int -> s?.filter { !it.isISOControl() }?.trim()?.take(max)?.takeIf { it.isNotEmpty() } }
             StandardAsk(dcql, clean(body.str("title"), 60) ?: VerifierText.text(language, "title_default"),
                 clean(body.str("purpose"), 100) ?: VerifierText.text(language, "purpose_default"),
-                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode, bondsRule, language)
+                VerificationPolicy(accepted, body["requireZk"].let { it is JsonPrimitive && it.content == "true" }), risk, prefix, mode, bondsRule, language, ForwardChoice.parse(body))
         }
 
         /**
@@ -401,7 +417,14 @@ class StandardVerifier(
     val x509: SigningIdentity,
     private val did: TwdiwVerifier.Identity,
     private val verifier: PresentationVerifier,
+    /** Longfellow, when this server can verify `mso_mdoc_zk` proofs. */
+    private val longfellow: LongfellowZk? = null,
+    /** Has zero-knowledge proofs verified by a federation member; null when this server verifies them or cannot send them. */
+    private val forwarding: ZkProofForwarding? = null,
 ) {
+    /** The presets that need what only some servers have. */
+    val morePresets: List<VerifierPreset> by lazy { longfellow?.let { listOf(VerifierPresets.mdocZkAge(it.ageOver18Query())) }.orEmpty() }
+
     class Session(
         val id: String,
         val token: String,
@@ -423,11 +446,23 @@ class StandardVerifier(
         @Volatile var fetched: Boolean = false
         /** The zero-knowledge proofs the answer's checks verified, for the page's browser check. */
         @Volatile var proofs: List<ZkBrowserProof> = emptyList()
+        /** Checks the answer again with its proofs sent to a federation member; set while some are unchecked. */
+        @Volatile var recheck: (suspend () -> Checked)? = null
         val expiresAt: Instant get() = created + TwdiwVerifier.LIFETIME
         val deadline: Instant get() = expiresAt + TwdiwVerifier.RESULT_KEPT
 
         /** Still waiting for the holder; an answered or expired session is only kept for its page to read. */
         fun open(now: Instant): Boolean = result == null && now <= expiresAt
+    }
+
+    /** A checked answer and what became of the proofs this server could not verify itself ([Forwarded]). */
+    class Checked(val verification: PresentationVerification, val forwarded: Forwarded, val protocol: String?)
+
+    /** The proofs of one check that needed another server: how many, who verified them, or why nobody did. */
+    class Forwarded {
+        @Volatile var proofs = 0
+        @Volatile var by: String? = null
+        @Volatile var unchecked: String? = null
     }
 
     sealed interface Created {
@@ -479,6 +514,7 @@ class StandardVerifier(
     }
 
     private suspend fun build(ask: StandardAsk, address: String, dcApi: Boolean, now: Instant): Session {
+        require(longfellow != null || StandardAsk.MDOC_ZK !in ask.formats) { "this server cannot verify zero-knowledge mdoc proofs" }
         val id = token(16)
         val signer = signer(ask.clientIdPrefix)
         val session = if (dcApi) {
@@ -551,11 +587,12 @@ class StandardVerifier(
     }
 
     private suspend fun answer(s: Session, form: Map<String, String>, language: String): String? {
-        val verification = runCatching { verifier.verifyDirectPost(form, s.verifierSession) }.getOrElse { unverifiable(it) }
+        val (check, checked) = check(s) { verifier.verifyDirectPost(form, s.verifierSession) }
+        val verification = checked.verification
         val walletError = form["error"] != null
         // A wallet's error response ends the session only when it carries the request's state.
         if (walletError && verification.sessionChecks.any { it.name == "state" && it.status == CheckStatus.FAIL }) return "state mismatch"
-        val refused = store(s, verification, language)
+        val refused = store(s, checked, check, language)
         // A wallet's error response (it will not answer) is taken: it is the session's answer.
         return refused.takeUnless { walletError }
     }
@@ -566,8 +603,8 @@ class StandardVerifier(
         if (!DcApiRequests.known(response)) return Result.failure(IllegalArgumentException("Unsupported protocol"))
         val language = s.language
         return VerifierText.withLanguage(language) {
-            val verification = runCatching { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }.getOrElse { unverifiable(it) }
-            store(s, verification, language, response.str("protocol"))?.let { Result.failure(IllegalStateException(it)) } ?: Result.success(s.result!!)
+            val (check, checked) = check(s, response.str("protocol")) { verifier.verifyDcApiResponse(response, s.verifierSession, origin) }
+            store(s, checked, check, language)?.let { Result.failure(IllegalStateException(it)) } ?: Result.success(s.result!!)
         }
     }
 
@@ -581,11 +618,69 @@ class StandardVerifier(
         return PresentationVerification(emptyList(), "invalid_response", "response could not be verified (${e::class.simpleName})")
     }
 
-    private fun store(s: Session, v: PresentationVerification, language: String, protocol: String? = null): String? {
-        val result = resultJson(v, s.ask, protocol, language)
+    /**
+     * Runs [verify], sending proofs this server cannot verify on only when the page allowed it before the request;
+     * returns the check to run again once its verifier agrees, with this first outcome.
+     */
+    private suspend fun check(s: Session, protocol: String? = null, verify: suspend () -> PresentationVerification): Pair<suspend () -> Checked, Checked> {
+        suspend fun run(agreed: Boolean): Checked {
+            val forwarded = Forwarded()
+            val checker = ZkProofChecker { proofs ->
+                forwarded.proofs += proofs.size
+                val answer = if (agreed && forwarding != null) forwarding.check(proofs, s.creator, s.language)
+                    else ZkProofForwarding.unchecked(ZkProofForwarding.DECLINED, s.language)
+                when (answer) {
+                    is ZkProofCheck.Verified -> forwarded.by = answer.by
+                    is ZkProofCheck.Rejected -> forwarded.by = answer.by
+                    is ZkProofCheck.Unchecked -> forwarded.unchecked = answer.code
+                }
+                answer
+            }
+            val v = try {
+                if (forwarding == null) verify() else withContext(RunningProofCheck(checker)) { verify() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                unverifiable(e)
+            }
+            return Checked(v, forwarded, protocol)
+        }
+        val again: suspend () -> Checked = { run(true) }
+        return again to run(s.ask.forward == ForwardChoice.ALWAYS)
+    }
+
+    /**
+     * Checks the answer of [s] again with its unchecked proofs verified by a federation member, as its verifier agreed
+     * to; returns the result now in place. Asked twice at once, the second reads the current result.
+     */
+    suspend fun forward(s: Session): JsonObject? {
+        val check = synchronized(s) { s.recheck.also { s.recheck = null } } ?: return s.result
+        val language = s.language
+        return VerifierText.withLanguage(language) {
+            try {
+                val checked = check()
+                val result = resultJson(checked, s.ask, language)
+                synchronized(s) {
+                    s.recheck = check.takeIf { checked.forwarded.unchecked != null }
+                    s.proofs = checked.verification.credentials.flatMap { it.browserProofs }
+                    s.result = result
+                }
+                result
+            } catch (e: CancellationException) {
+                // The page left while it waited; it may ask again.
+                s.recheck = check
+                throw e
+            }
+        }
+    }
+
+    private fun store(s: Session, checked: Checked, again: suspend () -> Checked, language: String): String? {
+        val v = checked.verification
+        val result = resultJson(checked, s.ask, language)
         synchronized(s) {
             if (s.result != null) return "This request was already answered"
             s.proofs = v.credentials.flatMap { it.browserProofs }
+            if (checked.forwarded.unchecked != null && s.ask.forward != ForwardChoice.NEVER) s.recheck = again
             s.result = result
         }
         // A response that verified, even with a negative verdict, is taken; only a broken one is refused.
@@ -596,7 +691,9 @@ class StandardVerifier(
      * The verdict as the page shows it; disclosed values stay in memory only and are never logged. Core's wording of the
      * checks is in the language of the running [VerifierText.withLanguage], which [language] names for the page.
      */
-    private fun resultJson(v: PresentationVerification, ask: StandardAsk, protocol: String?, language: String): JsonObject = buildJsonObject {
+    private fun resultJson(checked: Checked, ask: StandardAsk, language: String): JsonObject = buildJsonObject {
+        val v = checked.verification
+        val forwarded = checked.forwarded
         val creds = v.credentials.map { c -> Triple(c, VerificationPolicy.assurance(c), ask.policy.evaluate(c, statusJudgedApart = true)) }
         val accepted = v.passedAt(ask.risk) && creds.all { it.third.status == CheckStatus.PASS }
         put("accepted", accepted)
@@ -610,7 +707,17 @@ class StandardVerifier(
             else -> Msg("sum_failed_policy")
         }, language)
         put("language", language)
-        protocol?.let { put("protocol", it) }
+        checked.protocol?.let { put("protocol", it) }
+        if (forwarded.proofs > 0) putJsonObject("forward") {
+            put("proofs", forwarded.proofs)
+            forwarded.by?.let { put("by", it) }
+            forwarded.unchecked?.let { code ->
+                put("unchecked", code)
+                put("reason", Msg("forward_$code"), language)
+                // The page asks its user, unless they said no before the request.
+                put("ask", ask.forward != ForwardChoice.NEVER)
+            }
+        }
         v.error?.let { put("error", it) }
         put("risk", ask.risk.name)
         put("testEnvironment", v.testEnvironmentOnly)
