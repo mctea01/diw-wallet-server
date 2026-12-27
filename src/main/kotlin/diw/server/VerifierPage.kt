@@ -150,7 +150,7 @@ td .detail{margin-left:.6em}code{overflow-wrap:anywhere}ul{padding-left:20px;mar
     <label for="risk" data-t="risk"></label>
     <select id="risk"><option value="LOW" data-t="risk_low"></option><option value="MEDIUM" selected data-t="risk_medium"></option><option value="HIGH" data-t="risk_high"></option></select>
     <label for="prefix" data-t="prefix"></label>
-    <select id="prefix"><option value="x509_san_dns" data-t="prefix_san"></option><option value="x509_hash" data-t="prefix_hash"></option><option value="decentralized_identifier">decentralized_identifier（DID）</option></select>
+    <select id="prefix"><option value="x509_san_dns" data-t="prefix_san"></option><option value="x509_hash" data-t="prefix_hash"></option><option value="decentralized_identifier">decentralized_identifier（DID）</option>${if (standard?.federated != null) """<option value="openid_federation" data-t="prefix_federation"></option>""" else ""}</select>
     <label class="inline"><input type="checkbox" id="encrypt" checked><span data-t="encrypt"></span></label>
   </div>
   <div id="forwardBox" hidden>

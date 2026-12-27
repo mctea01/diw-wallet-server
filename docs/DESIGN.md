@@ -9,23 +9,26 @@
 - 協定相同：沿用錢包已使用的端點，App 不需要另外的分支邏輯。
 - 共用程式碼：透過釘選版本引用錢包 repo 的 `core`（協定、簽章、zkTLS 查驗與回執）與原生程式庫。
 
-| 功能 | 版本 | 說明 | 1 GB 主機 |
-|---|---|---|---|
-| 中繼 | v1 | `/zktls/relay/{room}`，兩端各連一次後轉送二進位訊框；只看得到 Noise 密文，不參與信任，不儲存 | 可 |
-| zkTLS 查驗主機與 notary | v1 | `/zktls/profiles`、`/zktls/sessions`；以 TLSNotary proxy 模式查驗持有人的網頁證明，並簽發網頁證明回執（持有人主動產生時使用） | 一次查驗一個；測試 JVM（主機與持有人同程序）峰值約 345 MB，cgroup 實測未做 |
-| 自己的 zkPDF 證明器 | v1（可選） | `/v1/zkpdf/jobs`，錢包 p4-zkp.md 第 8 節「送到自架主機產生」；主機會看到要證明的頁面內容，看不到整份 PDF | 不可，需數 GB 記憶體 |
-| 網頁查驗端 | v1（可選） | `/verify` 網頁與 `/api/oidvp/*`，以官方查驗端的方言向政府數位憑證皮夾請求卡片，也可查驗 Bonds 自然人憑證自發卡 | 可 |
-| Bonds 年齡查驗主機 | v1（可選） | `/api/zkp/*`，與 Bonds 查驗網站相同；預設只轉送，由查驗方手機驗證，可設定在主機驗證 | 轉送可；主機驗證不可（需載入 432 MB 驗證金鑰） |
-| 行動自然人憑證簽署 | v1（可選） | `/twfido/sign`，以服務端的 SP 帳號向內政部要求簽署，SP 金鑰不放進 App | 可 |
-| 本專案 OPRF | v1（可選） | `/oprf/v1/key`、`/oprf/v1/evaluate`，zkPassport 加鹽唯一識別碼的單一金鑰 OPRF，金鑰不放進 App | 可（每次評估為一次純量乘法與證明） |
-| Play Integrity | v1（可選） | `/integrity/v1/config`、`/integrity/v1/decode`，替自己的錢包解開 Play Integrity 權杖，供 zkPassport 人臉比對的平台完整性等級；金鑰不放進 App | 可（相容版原生程式庫即可） |
-| 自己的 zkPassport 證明器 | v1（可選） | `/zkpassport/v1/jobs`，替使用者自己的錢包產生 zkPassport 回應證明；主機會看到 SOD 與 DG1（不含照片） | 不保證，記憶體高峰視 DSC 簽章演算法而定 |
-| 臨時證明器 | v1（可選） | `diw-server prover`，zkPassport、zkPDF 證明與 zkTLS 查驗主機，內網限定、一次性 QR 配對、釘選憑證的 TLS 加上封裝，不需設定檔與權杖 | 同上 |
-| 信任聯盟 | v1（可選） | `/.well-known/openid-federation`，OpenID Federation 1.0 的 Entity Configuration；可當上級（`/federation/fetch`、`/federation/list`） | 可 |
+除了中繼，每個功能都預設關閉，由 `features` 選擇。做什麼、要設哪些值與適不適合 1 GB 主機見 [configuration.md](configuration.md) 第 1 節，介面在本文件的對應小節：
+
+| 功能 | 端點 | 節 |
+|---|---|---|
+| 中繼 | `/zktls/relay/{room}` | 3.1 |
+| zkTLS 查驗主機 | `/zktls/profiles`、`/zktls/sessions` | 3.2 |
+| Bonds 年齡查驗主機 | `/api/zkp/*` | 3.5 |
+| 網頁查驗端 | `/verify`、`/api/vp/*`、`/api/oidvp/*`、`/api/zkpassport/*` | 3.6 |
+| 行動自然人憑證簽署 | `/twfido/sign` | 3.7 |
+| 本專案 OPRF | `/oprf/v1/*` | 3.8 |
+| 自己的 zkPassport 證明器 | `/zkpassport/v1/jobs` | 3.9 |
+| 臨時證明器 | `diw-server prover` | 3.10 |
+| OpenID4VP 轉送信箱 | `/oid4vp/v1/*` | 3.11 |
+| Play Integrity | `/integrity/v1/*` | 3.12 |
+| 自己的 zkPDF 證明器 | `/v1/zkpdf/jobs` | 3.13 |
+| 信任聯盟 | `/.well-known/openid-federation`、`/federation/*` | 4.1、4.2 |
 
 ## 2. 技術選擇
 
-- Kotlin、Ktor（CIO 引擎）、JVM 21，版本與錢包一致，記在 `gradle/libs.versions.toml`。2026-11-05 由 Netty 改為 CIO：Ktor 在 GraalVM native image 只支援 CIO，兩種執行方式因此共用同一份程式。
+- Kotlin、Ktor（CIO 引擎）、JVM 21，版本與錢包一致，記在 `gradle/libs.versions.toml`。用 CIO 而不用 Netty，因為 Ktor 在 GraalVM native image 只支援 CIO，兩種執行方式才能共用同一份程式。
 - 不用 Rust 重寫：zkTLS 查驗、描述檔檢查與回執簽發都在錢包的 `core`（`ZkTlsVerification`、`ZkTlsCheck`、`WebProofCredentials`）。重寫一份會讓兩邊的協定逐漸分歧。
 - `core` 的引用方式：錢包 repo 以 git submodule 釘選在指定 commit，用 Gradle composite build 建置。升級時改 submodule 指標，CI 驗證通過才發佈。
 - 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5,tlsn`）。VPS 不編譯 Rust。
@@ -72,17 +75,16 @@
 - `GET /healthz`：程序與原生程式庫都正常時回 200，供容器與 systemd 檢查。
 - `GET /info`：版本、啟用的功能、原生程式庫的後端，以及 `signing`（根憑證主體、`rootSha256` 與根憑證 PEM，供使用者在錢包內比對後加入信任）與 `templatesVersion`。另有 `settingsSha256`（設定摘要，5.5）、`platform`，啟用 `federation` 時有 `federation`（`entityId`、`authorityHints`、`superior`）。
 
-### 3.4 錢包端的修改（在錢包 repo，已實作）
+### 3.4 錢包怎麼使用服務端
 
-- 設定改為一個「正式服務端」網址，同時用於中繼、zkTLS 查驗主機與年齡查驗主機（`zkVerifierUrl`），不必分別填寫。
+- 錢包只設定一個「正式服務端」網址，同時用於中繼、zkTLS 查驗主機與年齡查驗主機（`zkVerifierUrl`），不必分別填寫。
 - 選填的存取權杖，存在加密儲存，只送到該主機。
-- 加入服務端時一併加入信任（2026-10-25 使用者要求）：錢包讀取 `/info` 的簽章根憑證與 SHA-256 指紋，顯示給使用者確認後，以正式環境、zkTLS 查驗方與網頁證明回執發行者的角色加入自訂信任（與使用者匯入的根相同，T2）。之後主機簽的查驗請求與回執經 `TrustRegistry.decide` 判定為 T2。未加入信任時以 T3 強提示，仍可使用（沿用現有信任模型）。
+- 加入服務端時一併加入信任：錢包讀取 `/info` 的簽章根憑證與 SHA-256 指紋，顯示給使用者確認後，以正式環境、zkTLS 查驗方與網頁證明回執發行者的角色加入自訂信任（與使用者匯入的根相同，T2）。之後主機簽的查驗請求與回執經 `TrustRegistry.decide` 判定為 T2。未加入信任時以 T3 強提示，仍可使用（沿用現有信任模型）。
 - 同一次確認也信任網頁查驗端的 DID（`/info` 的 `verifierDid`）：加入錢包的使用者信任 DID（只有查驗方角色，T2），持卡人出示給這台服務端時不再顯示 T3。DID 只由使用者輸入的網址與 TLS 確認，沒有另外的指紋。
 - 服務端換鑰或換查驗端 DID 時，錢包不自動接受，需使用者重新確認。
-- 實作：錢包的 `ServerModel`（讀取 `/info`、自行計算指紋並與服務端回報的比對、以 `server:<host>` 來源加入查驗方與發行者兩個角色的使用者錨點，換鑰時移除舊錨點）、設定的「零知識證明」頁「正式服務端」區塊（網址、權杖、加入信任與換鑰警示），`ZkTlsFlow` 只對設定的服務端帶 `Authorization: Bearer`。
-- 設定分享（2026-11-05）：`diw-server://v1?c=<base64url JSON>`，鍵為 `url`、`name`、`root`（簽章根憑證 SHA-256）、`did`、`fed`（Entity Identifier）、`features`、`token`（只在分享者勾選時）。錢包以 QR Code 或連結分享（`core` 的 `ServerShare`），匯入後讀 `/info`，根憑證或 DID 與分享的不同就拒絕，相同才詢問是否信任。
-- 信任聯盟（2026-11-05）：服務端 `/info` 有 `federation.entityId` 時，錢包以使用者加入的 OpenID Federation Trust Anchor 解析信任鏈（實體類型 `diw_wallet_server`），中繼資料的 `signing_root_sha256` 與 `verifier_did` 都和服務端回報的相同時，在確認畫面註明由聯盟確認；不同時拒絕。
-- 兩方的服務端（2026-11-05）：只需一方有服務端。網站查驗的查驗方在每個中繼開一個房間（自己的與掃描到的對方服務端，最多 3 個，`ZkTlsEngine.open(lan, relayUrls)`），請求列出所有房間；出示方依設定 `serverPolicy`（`prefer_own` 預設、`prefer_peer`、`own_only`）排序，`own_only` 不走其他服務端的中繼。出示方可在同意畫面顯示自己的服務端 QR Code（不含權杖），查驗方掃描後以同樣的欄位重新產生請求。年齡查驗的查驗方依同一設定在兩台中選一台當主機。對方的服務端只用在當次查驗，不加入信任、不儲存。
+- 設定分享：`diw-server://v1?c=<base64url JSON>`，鍵為 `url`、`name`、`root`（簽章根憑證 SHA-256）、`did`、`fed`（Entity Identifier）、`features`、`token`（只在分享者勾選時）。錢包以 QR Code 或連結分享（`core` 的 `ServerShare`），匯入後讀 `/info`，根憑證或 DID 與分享的不同就拒絕，相同才詢問是否信任。
+- 信任聯盟：服務端 `/info` 有 `federation.entityId` 時，錢包以使用者加入的 OpenID Federation Trust Anchor 解析信任鏈（實體類型 `diw_wallet_server`），中繼資料的 `signing_root_sha256` 與 `verifier_did` 都和服務端回報的相同時，在確認畫面註明由聯盟確認；不同時拒絕。
+- 兩方的服務端：只需一方有服務端。網站查驗的查驗方在每個中繼開一個房間（自己的與掃描到的對方服務端，最多 3 個，`ZkTlsEngine.open(lan, relayUrls)`），請求列出所有房間；出示方依設定 `serverPolicy`（`prefer_own` 預設、`prefer_peer`、`own_only`）排序，`own_only` 不走其他服務端的中繼。出示方可在同意畫面顯示自己的服務端 QR Code（不含權杖），查驗方掃描後以同樣的欄位重新產生請求。年齡查驗的查驗方依同一設定在兩台中選一台當主機。對方的服務端只用在當次查驗，不加入信任、不儲存。
 
 ### 3.5 Bonds 年齡查驗主機（`bonds-age`）
 
@@ -115,7 +117,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | 方法 | 路徑 | 說明 |
 |---|---|---|
 | GET | `/api/vp/presets` | 頁面選單的證件與 DCQL 範本，以及錢包 core `VerifierCatalog` 的憑證類型與欄位清單（`catalog`：欄位路徑、依語言的標示、分組、預設勾選、每張憑證都有的欄位） |
-| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）、`requireZk`、`forward`；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
+| POST | `/api/vp/sessions` | 建立查驗：`dcql`、`accept`（接受的保證層級）、`risk`、`clientIdPrefix`（`x509_san_dns`、`x509_hash`、`decentralized_identifier`，啟用 `federation` 時另有 `openid_federation`）、`responseMode`（`direct_post.jwt` 加密或 `direct_post`）、`purpose`、Bonds 問答的 `bondsRule`（`{"id","params"}`，隨請求物件送出為 `bonds_rule`）、`requireZk`、`forward`；`mode` 為 `dcapi` 時回傳數位憑證 API 的請求，否則回傳各皮夾的開啟連結；設定存取碼時需 `Authorization: Bearer` |
 | GET | `/api/vp/request/{id}` | 簽章的請求物件（`oauth-authz-req+jwt`，x509 前綴帶 `x5c`），回覆後不再提供 |
 | POST | `/api/vp/response/{id}` | 皮夾的 `direct_post` 或 `direct_post.jwt` |
 | POST | `/api/vp/sessions/{id}/dcapi?token=` | 頁面轉交數位憑證 API 的回應（`{"protocol","data"}`），回傳結果 |
@@ -124,7 +126,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | GET | `/api/vp/sessions/{id}/qr.svg?token=&link=` | 指定連結的 QR Code |
 
 - 協定與檢查都在錢包 core（`PresentationVerifier`、`DcApiRequests`、`RequestObjectBuilder`），服務端不另外實作：mdoc 的發證者簽章、裝置簽章與 SessionTranscript；SD-JWT VC 的 KB-JWT、揭露與發證者信任；W3C JWT（jwt_vp 的持有者簽章、`aud`、`nonce`、持有者綁定，憑證的發證者簽章、類型、效期與要求的欄位）；Data Integrity 與 bbs-2023；衍生憑證的證據。結果依頁面選的保證層級（`VerificationPolicy`）與風險等級判定，逐張顯示信任層級、狀態與檢查項目。
-- 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）網頁查驗端不提供。
+- 發證者信任：錢包內建的信任錨點（IACA、EUTL、AATL、電子護照 CSCA 等）、TWDIW 與 DID 信任，加上 `verifier_anchors_file` 的額外根憑證（如測試 PID 發證者）。狀態清單依 `checkStatus` 查詢。mdoc 零知識證明（Longfellow）只在 `verifier_zk` 時提供（見下方）。
 - 衍生憑證：護照衍生憑證的範本要求機讀區欄位、相片與 DG1、DG2、SOD（`claim_sets` 的第二組只要每本旅行證件都有的欄位），伺服器重做被動驗證並比對每個欄位，通過時為「機關簽章文件衍生」。文件衍生憑證的範本要求文件標題、簽章者與簽章時間（`claim_sets` 依序退到只要標題或檔名）。彙整身分憑證（以個人資訊為基礎，欄位來自已有憑證與檔案）的範本要求姓名、出生日期與身分證號，`claim_sets` 依序退到較少的欄位，證據逐欄列出來源與信任等級，結果一律是「持有人衍生」，頁面會自動勾選該層級。兩者都可在頁面加上其他欄位（加到每一組）；沒列欄位的 SD-JWT 查詢不會揭露任何可選擇揭露的欄位。vct 取錢包 core 的 `IdentityBundle.VCT`，子模組更新後跟著變。Bonds 問答的範本由頁面填參數（戶籍：縣市與選填的月數；所得：年度與門檻；勞保：日期），只要求問題對應的欄位，結果屬「持有人衍生」；問答只走連結與 QR Code，數位憑證 API 的請求不帶 `bonds_rule`，因此不提供。
 - 查驗端身分：與錢包已信任的根憑證相同。依序取 `verifier_x509_pem`、zkTLS 的簽章金鑰（`signing.pem`，啟用 `zktls` 時），否則 `verifier_key_dir/x509.pem`（P-256 金鑰與自簽憑證，SAN 為 `public_url` 的主機名，格式同 `keygen` 產生的簽章金鑰）；沒有 zkTLS 時 `/info` 的 `signing` 與信任聯盟的 `signing_root_sha256` 改列這把憑證的根，所以加入信任的錢包看到的標準查驗請求是 T2。用於 `x509_san_dns`、`x509_hash` 與附錄 C 的讀取端驗證，`x5c` 帶到根憑證之前的整條鏈；`decentralized_identifier` 用下面的 DID。頁尾顯示根憑證 SHA-256。
 - 欄位選擇：有 `catalog` 的範本在頁面列出該類型的全部欄位（依語言的標示加上請求用的欄位名稱，與錢包證件內容「顯示詳細資訊」看到的相同），範本的欄位預設勾選；改了勾選就依勾選重建 DCQL，範本原本有 `claim_sets` 時另加一組只含「每張憑證都有」的欄位作為退路。文件衍生憑證的內容欄位依文件種類分組，同名欄位一起勾選，清單外的欄位仍可手動輸入。自然人憑證自發卡（Bonds）的欄位同樣列出，取自錢包 core 的 `BondsNationalId`；數位憑證皮夾卡片的欄位由各發卡機關決定，沒有可依據的清單，維持手動輸入。
@@ -236,7 +238,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 | DELETE | `/zkpassport/v1/jobs/{id}` | 需權杖；取消並刪除 |
 
 - 證明沿用錢包 core 的 `ZkPassportProver`（官方 Rust 輸入產生與 driver，電路逐一核對 vkey 雜湊後才執行），與手機上完全相同；不需要 DG2，DG2 雜湊取自 SOD。
-- 人臉比對（2026-11-15，錢包 PR #134）：請求要求 FaceMatch 時，`facematch` 帶手機已完成並簽署的比對 `{strict, app_id, chain, client_data, signature, signer_digest}`（金鑰證明版；後四項為 base64 或十六進位，缺全部四項即自我聲明版）。相機比對與簽署都在手機上，照片與人臉不離開手機；服務端只檢查大小與格式，憑證鏈由原生程式庫解析，其餘由電路證明。金鑰證明版電路依憑證鏈形狀從錢包 repo 的 release `zkpassport-facematch-v1` 下載到資料目錄的 `zkpassport-cache`，核對 `circuits.json` 的驗證金鑰雜湊後才執行。
+- 人臉比對：請求要求 FaceMatch 時，`facematch` 帶手機已完成並簽署的比對 `{strict, app_id, chain, client_data, signature, signer_digest}`（金鑰證明版；後四項為 base64 或十六進位，缺全部四項即自我聲明版）。相機比對與簽署都在手機上，照片與人臉不離開手機；服務端只檢查大小與格式，憑證鏈由原生程式庫解析，其餘由電路證明。金鑰證明版電路依憑證鏈形狀從錢包 repo 的 release `zkpassport-facematch-v1` 下載到資料目錄的 `zkpassport-cache`，核對 `circuits.json` 的驗證金鑰雜湊後才執行。
 - 晶片資料與結果只存在記憶體中的工作物件，不寫入磁碟或 log；工作識別碼為 128 位元亂數。完成或失敗的結果被讀取一次後刪除，未讀取的工作 10 分鐘後刪除。
 - 一次只跑一個工作，等待中的工作最多 `zkpassport_queue`（預設 2），已完成但未讀取的結果最多 4 個，超過都回 429；工作結束時立即釋放晶片資料，取消會立即通知原生證明器。權杖只存 SHA-256，必須設定專用的 `zkpassport_token_sha256`，且不可與 `zktls_token_sha256` 相同（啟動失敗）：zkTLS 權杖可能隨分享連結給了其他錢包，護照資料只能送進擁有者自己的證明器。
 - 以太坊節點由服務端設定（`zkpassport_rpc`、`zkpassport_sepolia_rpc`，未設定用錢包內建的公開節點），不接受請求指定網址。不使用 OPRF（回應時不加鹽，與手機相同）。
@@ -333,11 +335,18 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 ### 4.1 信任聯盟（`federation`）
 
 - 依 OpenID Federation 1.0：`/.well-known/openid-federation` 回應以聯盟金鑰（P-256，ES256）簽署的 Entity Configuration（`typ` 為 `entity-statement+jwt`），效期 `federation_lifetime_hours`（預設 24 小時）。
-- 中繼資料：`federation_entity`（`organization_name`、`homepage_uri`，當上級時加 `federation_fetch_endpoint` 與 `federation_list_endpoint`）與自訂實體類型 `diw_wallet_server`（`signing_root_sha256`、`verifier_did`、`features`、`settings_sha256`）。`authority_hints` 與 `trust_marks` 由設定提供。
+- 中繼資料：`federation_entity`（`organization_name`、`homepage_uri`，當上級時加 `federation_fetch_endpoint` 與 `federation_list_endpoint`）與自訂實體類型 `diw_wallet_server`（`signing_root_sha256`、`verifier_did`、`features`、`settings_sha256`）；啟用 `verifier` 時另有標準的 `openid_credential_verifier`（`client_name`、`vp_formats_supported`、`jwks`：查驗端 DID 金鑰、X.509 葉憑證金鑰與加密金鑰）。`authority_hints` 與 `trust_marks` 由設定提供。
 - 聯盟金鑰與簽章金鑰分開：`federation_key_pem`、`federation_key_file`（預設 `data_dir/federation.pem`），或依 `signing_generate` 自動產生；`diw-server federation-jwks` 印出公鑰交給上級。
-- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依 `entity_type` 過濾）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
+- 更換金鑰（規格 11.2）：`federation_additional_key_file`／`_pem` 的金鑰與簽章金鑰一起公布在 `jwks`，但不簽章；只讀公鑰。先公布新金鑰、再對調、最後移除舊金鑰，步驟見 [federation.md](federation.md) 第 6 節。錢包只考慮由已確認的金鑰簽署的 Entity Configuration 所列的金鑰，採用新金鑰與移除舊金鑰都經使用者確認。
+- 網頁查驗端的信任：錢包收到 X.509 或 DID 請求而其他信任來源都不認得時，解析回應網址（Digital Credentials API 為頁面來源）所屬實體的 `openid_credential_verifier`，請求由其中一把金鑰簽署才採用聯盟的信任與名稱；憑證自稱的組織名稱不採用。以 `openid_federation:<entity id>` 出示時，OpenID4VP 1.0 第 5.9.3 節規定忽略 `client_metadata`，回應要加密給聯盟中繼資料的金鑰，所以這種識別共用一把每次啟動產生的加密金鑰；其他識別照舊每個工作階段一把。
+- 上級：`federation_subordinates_file`（JSON，每個下級的 `entity_id`、`jwks`、可選的 `metadata_policy`、`metadata`、`constraints`、`entity_types`），檔案修改時間改變就重新讀取。`/federation/fetch?sub=` 回應下級的 Subordinate Statement，`/federation/list` 列出下級（可依一個或多個 `entity_type` 過濾；`trust_marked`、`trust_mark_type` 要有 Trust Mark 檔，`intermediate` 要每個下級都有註記，沒有資料可判斷時依規格回 400 `unsupported_parameter`）。`diw-server federation-enroll <entity_id>` 讀取並驗證下級的 Entity Configuration，印出要加入的項目。
 - 錢包端的解析沿用 `core` 的 `FederationResolver`（與 OpenID4VP 的 `openid_federation:` 查驗方相同）；測試以兩台服務端（下級與 Trust Anchor）互相解析。
 - `diw_wallet_server` 另有 `shared_features`：這台服務端替聯盟成員回應的功能（`federation_share`）。
+- 選用部分（設定與檔案格式見 [federation.md](federation.md) 第 8 節），沒有設定就不公布也不提供：
+  - Trust Mark（`FederationTrustMarks.kt`）：每次要求都重新簽署，不保存；狀態只看設定檔目前的內容，所以撤銷立即生效，刪除等同撤銷。`exp` 一定存在。狀態端點接受現用、並存與歷史金鑰的簽章，歷史金鑰標示外洩時除外；不是自己核發的回 404。
+  - 對外查詢（`FederationLookup.kt`）：resolve 端點、`trust_chain` 標頭、非下級用戶端的金鑰與自己的 Trust Mark。resolve 端點任何人都能呼叫，會連線到呼叫者指定的網址，因此每次查詢最多 40 個請求、20 秒，不跟隨重新導向，只連公開位址（設定中寫明的上級、下級、錨點與核發者例外），答案保留 5 分鐘、錯誤 1 分鐘。問到自己時直接在程式內回答，不繞回公開網址。自己不再轉問其他解析者，避免互相詢問。
+  - Trust Mark 由背景取得，Entity Configuration 從不等待其他實體，兩台互相核發也不會卡住；取不到時沿用到期前的標記，每分鐘重試。
+  - 用戶端驗證（`FederationClients.kt`）：`aud` 只能是自己的 Entity Identifier，效期不超過 10 分鐘，`jti` 只能用一次，其他型別的 JWT（例如 Entity Statement）不接受。驗證過的用戶端取得的 resolve 回應以它為 `aud`。
 
 ### 4.2 聯盟內的請求代理
 
@@ -363,7 +372,7 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 ## 5. 部署
 
-操作步驟見 [deploy.md](deploy.md)，各功能的設定見 [configuration.md](configuration.md)；本節只寫設計與理由。
+操作步驟見 [deploy.md](deploy.md)，各功能的設定見 [configuration.md](configuration.md) 與 [federation.md](federation.md)；本節只寫設計與理由。
 
 自架主機時 TLS 由 Caddy 自動處理：自動申請與更新 Let's Encrypt 憑證、自動轉址 HTTPS、代理 WebSocket。不需要互動式 console。部署方式有四種：容器、不用容器、Cloud Run、Cloudflare Containers。
 
@@ -396,35 +405,35 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - 磁碟不保存：平台預設 `signing_generate=false`、資料目錄 `/tmp/diw-server`；金鑰寫在設定中；版型包每次冷啟動重新下載。
 - 執行個體類型預設 `standard-1`（4 GiB、1/2 vCPU），只開中繼可用 `basic`。閒置 `SLEEP_AFTER`（預設 20 分鐘）後休眠。
 - 費用：Workers Paid 每月 5 美元，含 25 GiB-小時記憶體與 375 vCPU-分鐘，休眠時不計。
-- 純 Workers（不用容器）不能執行 JVM 與原生程式庫；以 Durable Object 重寫中繼的方案已放棄（2026-10-25 使用者決定）。
+- 純 Workers（不用容器）不能執行 JVM 與原生程式庫；也不以 Durable Object 重寫中繼。
 
 ### 5.5 設定
 
-2026-11-05 起，手動安裝與所有映像讀同一份設定（使用者要求「手動配置與所有鏡像所配置的內容應完全一致」）：
+手動安裝與所有映像讀同一份設定，內容因此完全一致：
 
 - 所有設定列在 `ConfigKeys.kt`（名稱、預設值、說明、是否秘密、是否部署相關）。解析、`diw-server config-template`（產生 `deploy/server.conf.example`）與各部署檔都以它為準；測試檢查範本與程式一致、範本可解析、各部署檔只用已知的 `DIW_` 鍵、各映像與服務檔只設定 `DIW_PLATFORM` 而不設服務設定。
 - 格式：每行 `DIW_<鍵>=值`（也接受小寫 `key=value`、`export `、引號與 `#` 註解），同時是 systemd EnvironmentFile、compose `env_file`、Cloud Run 掛載的 Secret 與 Cloudflare 的 secret。設定檔中的未知鍵會讓程式拒絕啟動。
 - 來源優先順序：平台預設（`DIW_PLATFORM`：`host`、`container`、`compose`、`cloudrun`、`cloudflare`，只影響 `listen_host`、`data_dir`、`trust_forwarded`、`signing_generate`）、設定內容（`DIW_CONFIG_TEXT`，否則 `DIW_CONFIG` 指定的檔案或 `/etc/diw-server/server.conf`）、環境變數 `DIW_<鍵>`，最後 `PORT`（只在未設定 `listen_port` 時）。
 - 設定摘要：`settingsSha256` 是所有非部署、非秘密設定的實際值（含預設值）的 SHA-256，出現在 `/info`、啟動紀錄與 `diw-server config`。同一份設定部署到不同平台，摘要相同。
 - 各鍵的說明與預設值見 `deploy/server.conf.example`（由程式產生，不另外維護表格）。
-- 舊版設定檔升級（2026-12-18，使用者要求升級後不必重新設定、範本註解保留）：`ConfigUpgrade.kt` 以目前的範本版面重寫舊檔。值照原文保留；舊檔沒提到的鍵以註解列出；使用者註解掛在它下面的那個鍵上；範本自己的行（檔頭、分組標題、與目前說明相同的行，以及在範本版面的檔案中、與該鍵說明字詞重疊至少一半的那一行）換成新版；不讀的行註解後移到最後一節。結果可重複套用而不再變化，所以能在每次啟動前執行。鍵改名記在 `ConfigKeys.renamed`，讀取與升級都接受舊名稱。
+- 舊版設定檔升級（升級後不必重新設定，範本的註解也保留）：`ConfigUpgrade.kt` 以目前的範本版面重寫舊檔。值照原文保留；舊檔沒提到的鍵以註解列出；使用者註解掛在它下面的那個鍵上；範本自己的行（檔頭、分組標題、與目前說明相同的行，以及在範本版面的檔案中、與該鍵說明字詞重疊至少一半的那一行）換成新版；不讀的行註解後移到最後一節。結果可重複套用而不再變化，所以能在每次啟動前執行。鍵改名記在 `ConfigKeys.renamed`，讀取與升級都接受舊名稱。
 - 何時改寫：啟動時（`config_upgrade=auto`，部署相關鍵，不進摘要）在程式能寫入檔案與目錄時改寫並留下 `.bak`；systemd 的服務沒有 `/etc` 寫入權限，由服務檔的 `ExecStartPre=-+... config-upgrade --auto` 以 root 執行；compose 與雲端平台的服務看不到檔案，只能手動執行指令（雲端平台以 `config-upgrade -` 轉換）。檔案含未知鍵時啟動不自動改寫，維持「未知鍵拒絕啟動」，以免打錯字被默默註解掉。
 
 ### 5.6 原生執行檔（實驗）
 
-- GraalVM native-image（`org.graalvm.buildtools.native` 0.10.6，`./gradlew nativeCompile`），需 GraalVM 25：21.0.2 編譯 Kotlin 協程時出現 `Frame states being merged are incompatible`。參數：`--no-fallback`、`-march=compatibility`、`--enable-url-protocols=http,https`、`-Dfile.encoding=UTF-8`、`-H:IncludeLocales=en,zh`、`-H:+AddAllCharsets`（JNA 啟動時依 `native.encoding` 取字元集，Windows 是 Cp1252 等代碼頁；映像沒收入時會印出 `UnsupportedCharsetException` 警告並改用 UTF-8）。
+- GraalVM native-image（`org.graalvm.buildtools.native`，`./gradlew nativeCompile`），需 GraalVM 25：21.0.2 編譯 Kotlin 協程時出現 `Frame states being merged are incompatible`。參數：`--no-fallback`、`-march=compatibility`、`--enable-url-protocols=http,https`、`-Dfile.encoding=UTF-8`、`-H:IncludeLocales=en,zh`、`-H:+AddAllCharsets`（JNA 啟動時依 `native.encoding` 取字元集，Windows 是 Cp1252 等代碼頁；映像沒收入時會印出 `UnsupportedCharsetException` 警告並改用 UTF-8）。
 - 反射、資源（含 `zk/native/linux-x86_64/libdiw_zk.so`）、JNI 與序列化設定由 tracing agent 跑完整測試產生（`tools/native-metadata.sh`），`tools/filter-native-metadata.py` 去掉只屬於測試的項目。UniFFI 綁定（JNA 回呼介面、結構、程式庫代理）例外：agent 只錄到測試走到的回呼，所以改用錢包 core jar 內從綁定產生的 `META-INF/native-image/diw-wallet/core/reachability-metadata.json`，本服務端的設定不收錄綁定。
-- 原生程式庫（tlsn）照常以 JNA 從資源解壓後載入；`./gradlew test -Pdiw.nativeServer=build/native/nativeCompile/diw-server` 讓 zkTLS 端對端測試改對原生執行檔執行（持有人在測試 JVM，服務端是原生程序），已通過。
+- 原生程式庫（tlsn）照常以 JNA 從資源解壓後載入；`./gradlew test -Pdiw.nativeServer=build/native/nativeCompile/diw-server` 讓 zkTLS 端對端測試改對原生執行檔執行（持有人在測試 JVM，服務端是原生程序）。
 - 實測（只開中繼，4 核心開發機）：啟動到 `/healthz` 可回應約 0.17 秒，RSS 約 79 MB；執行檔約 95 MB。
 - 發佈：Release 的 `diw-server-<version>-native` 與映像 `<version>-native`（`Dockerfile.native`）。JVM 版仍是預設；原生版的設定、資料目錄與指令都相同，可隨時切換。
 
 ## 6. 1 GB 主機的資源配置
 
-- JVM：`-Xmx256m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m`。S1 只開中繼時，閒置 RSS 實測約 144 MB。
+- JVM：`-Xmx256m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m`。只開中繼時，閒置 RSS 實測約 144 MB。
 - zkTLS 查驗同時只跑 1 個（可設定），其餘排隊或回 503。
 - 建議加 1 GB swap。
 - 已測：主機與持有人在同一個測試 JVM 完成一次真實的 TLSNotary 查驗，程序峰值 RSS（VmHWM）約 345 MB，耗時約 3 秒（4 核心）。主機單獨的峰值應更低，為推論。
-- 未測：在 `MemoryMax=900M` 的 cgroup 中以容器為主機跑完整的持有人查驗流程。部署驗收時執行並記錄峰值；超出時降低工作階段上限，或只開中繼。
+- 部署在 900 MB 上限的主機時記錄 zkTLS 查驗的峰值；超出時降低工作階段上限，或只開中繼。
 
 ## 7. 隱私與安全
 
@@ -433,18 +442,6 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 - log 不含請求內容、揭露值、權杖與 IP 以外的識別資料。
 - 依賴更新：Dependabot 或 Renovate；映像以 digest 釘選基底。
 
-## 8. 里程碑與驗收
-
-| 里程碑 | 內容 | 驗收 |
-|---|---|---|
-| S1 | repo 骨架、submodule、Gradle、中繼、健康檢查、Dockerfile、compose、systemd 範例 | 錢包的 relay 測試對容器通過；`compose up` 後 `/healthz` 為 200 |
-| S2 | zkTLS 查驗主機與回執、存取權杖、金鑰管理；錢包加權杖設定 | 錢包 e2e 以容器為主機完成主動網頁證明；900 MB cgroup 內通過並記錄峰值 |
-| S3 | CI 映像、release tarball、部署文件（含 Cloud Run） | 在乾淨 VPS 依文件部署，Caddy 取得憑證，手機可連線；Cloud Run 部署後手機可連線 |
-| S4 | zkPDF 證明器 | 在大記憶體主機產生證明，手機驗證後使用 |
-| TWFIDO SP | 行動自然人憑證的 SP 金鑰只放在服務端（錢包可選用服務端、編譯時設定的 SP 或手動設定） | 手機透過服務端推播簽署並自行驗證簽章與 MOICA 憑證鏈（需內政部 SP 帳號，由持有帳號者執行） |
-
-各里程碑的完成情形與待驗收項目見 [STATUS.md](STATUS.md)。
-
-## 9. 之後的方向
+## 8. 之後的方向
 
 - Native 化：Kotlin/Native 不可行（錢包 `core` 依賴 Multipaz JVM、BouncyCastle、JNA）。GraalVM native-image 已可用（5.6，實驗）；實機部署穩定後再考慮改為預設映像。

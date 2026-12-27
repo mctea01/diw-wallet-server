@@ -59,6 +59,7 @@
   "prefix_san": "x509_san_dns（網域憑證）",
   "prefix_hash": "x509_hash（憑證雜湊）",
   "prefix_did": "decentralized_identifier（DID）",
+  "prefix_federation": "openid_federation（信任聯盟）",
   "encrypt": "加密回應（direct_post.jwt）",
   "purpose": "查驗目的",
   "purpose_default": "身分查驗",

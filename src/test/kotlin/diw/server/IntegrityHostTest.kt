@@ -217,7 +217,7 @@ class IntegrityHostTest {
     }
 
     /**
-     * Federation forwarding (DESIGN 3.13): a member without Play Integrity sends its wallet's request to its anchors in
+     * Federation forwarding (DESIGN 4.2): a member without Play Integrity sends its wallet's request to its anchors in
      * order (the first unreachable), the anchor routes it to the subordinate that shares the feature, and a member that
      * has the feature itself answers on its own when no anchor answers.
      */

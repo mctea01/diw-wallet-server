@@ -59,6 +59,7 @@
   "prefix_san": "x509_san_dns (domain certificate)",
   "prefix_hash": "x509_hash (certificate hash)",
   "prefix_did": "decentralized_identifier (DID)",
+  "prefix_federation": "openid_federation (OpenID Federation)",
   "encrypt": "Encrypted response (direct_post.jwt)",
   "purpose": "Purpose",
   "purpose_default": "Identity check",

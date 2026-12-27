@@ -4,6 +4,7 @@ import diw.wallet.core.did.DidResolver
 import diw.wallet.core.document.sign.MobileMoicaCredentials
 import diw.wallet.core.env.EnvironmentPolicy
 import diw.wallet.core.env.TrustEnvironment
+import diw.wallet.core.federation.FederationResolver
 import diw.wallet.core.status.W3cStatusChecker
 import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.profile.twdiw.TwdiwTrustList
@@ -215,7 +216,9 @@ class Server(
 
     /** This server as an OpenID Federation entity (and superior, with a subordinates file). */
     val federation: Federation? = if (ServerConfig.FEATURE_FEDERATION !in config.features) null else
-        runBlocking { Federation.loadKey(config).let { Federation(config, it, Federation.jwk(it.publicKey), { serverMetadata() }) } }
+        runBlocking {
+            Federation.loadKey(config).let { Federation(config, it, Federation.jwk(it.publicKey), { serverMetadata() }, Federation.loadAdditionalKeys(config)) }
+        }
 
     /** The project OPRF (zkPassport salted identifiers); the key comes from a platform secret. */
     val oprf: OprfHost? = if (ServerConfig.FEATURE_OPRF !in config.features) null else
@@ -441,7 +444,9 @@ class Server(
         }
         StandardVerifier(config.publicUrl, config.verifier, x509, identity,
             VerifierTrust.presentationVerifier(http, this.didTrust, verifierRegistry, checkStatus, verifierZk?.zkPdf, longfellow?.repository),
-            longfellow?.takeIf { it.unavailableReason == null }, proofForwarding)
+            longfellow?.takeIf { it.unavailableReason == null }, proofForwarding,
+            federation?.let { runBlocking { FederatedClient.of(it.entityId, config.verifierName, identity, x509) } },
+            trustChain = { if (config.federation.trustChain) federation?.lookup?.ownChain() else null })
     }
 
     /**
@@ -482,15 +487,16 @@ class Server(
     )
 
     /**
-     * The `diw_wallet_server` metadata: what a wallet otherwise reads from /info and confirms by hand, signed into the
-     * federation so a trusted Trust Anchor vouches for the signing root and the web verifier DID.
-     */
-    /**
      * The root a wallet trusts for this server after the user compares its SHA-256: the zkTLS signing root, or without
      * zktls the root of the standard web verifier's certificate, so the requests either one signs are trusted.
      */
     val trustRoot: SigningIdentity? get() = signing ?: standardVerifier?.x509
 
+    /**
+     * This server's entity types in the federation: `diw_wallet_server`, what a wallet otherwise reads from /info and
+     * confirms by hand, so a trusted Trust Anchor vouches for the signing root and the web verifier DID; and
+     * `openid_credential_verifier` for the web verifier, whose keys the anchor vouches for in presentation requests.
+     */
     fun serverMetadata(): JsonObject = buildJsonObject {
         put(Federation.SERVER_TYPE, buildJsonObject {
             put("public_url", config.publicUrl)
@@ -501,6 +507,7 @@ class Server(
             // What this server answers for other members (DESIGN 4.2); superiors route requests by it.
             if (config.federation.share.isNotEmpty()) putJsonArray("shared_features") { config.federation.share.sorted().forEach { add(JsonPrimitive(it)) } }
         })
+        standardVerifier?.federated?.let { put(FederationResolver.VERIFIER, it.metadata) }
     }
 
     /**
@@ -674,7 +681,8 @@ fun Application.module(server: Server) {
 }
 
 private const val USAGE = "usage: diw-server [keygen <file> <public_url> [verifier|federation] | hash-token | oprf-keygen | native-check | crypto-check | " +
-    "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | prover [--port <port>] [--address <ip>]]"
+    "config | config-template | config-upgrade [--check | --auto] [<file> | -] | federation-jwks | federation-enroll <entity_id> | " +
+    "federation-retire <pem file> [reason] | federation-delegate <trust mark type> <issuer entity id> [days] | prover [--port <port>] [--address <ip>]]"
 
 internal fun fail(message: String): Nothing {
     System.err.println("diw-server: $message")
@@ -705,7 +713,12 @@ private fun loadConfig(): ServerConfig = try {
  *   and comments ([ConfigUpgrade.command]);
  * - `federation-jwks` prints this server's federation keys, for the superior that enrols it;
  * - `federation-enroll <entity_id>` fetches and checks a subordinate's Entity Configuration and prints the entry to
- *   add to federation_subordinates_file after comparing the key thumbprints with its operator;
+ *   add to federation_subordinates_file (or, for a Trust Anchor, federation_anchors_file) after comparing the key
+ *   thumbprints with its operator;
+ * - `federation-retire <pem file> [reason]` prints the federation_historical_keys_file entry of a key that no longer
+ *   signs, revoked when a reason (unspecified, compromised, superseded) is given;
+ * - `federation-delegate <trust mark type> <issuer entity id> [days]` prints this server's delegation to an issuer of
+ *   a Trust Mark this server owns;
  * - `prover` runs a temporary zkPassport, zkPDF and zkTLS prover for wallets on this network, paired by a one-time
  *   QR code (DESIGN 3.10, ProverCommand.kt).
  */
@@ -794,24 +807,39 @@ private fun command(args: Array<String>): Boolean {
         "federation-jwks" -> {
             val config = loadConfig()
             if (!config.dataDir.isDirectory && !config.dataDir.mkdirs()) fail("cannot create data directory ${config.dataDir}")
-            val jwk = runBlocking { Federation.jwk(Federation.loadKey(config).publicKey) }
-            println(buildJsonObject { put("keys", kotlinx.serialization.json.JsonArray(listOf(jwk))) })
+            val keys = runBlocking { Federation.published(Federation.jwk(Federation.loadKey(config).publicKey), Federation.loadAdditionalKeys(config)) }
+            println(buildJsonObject { put("keys", kotlinx.serialization.json.JsonArray(keys)) })
         }
         "federation-enroll" -> {
             val id = args.getOrNull(1)?.trimEnd('/') ?: fail(USAGE)
             val http = HttpClient(Java)
             try {
-                val ec = runBlocking { diw.wallet.core.federation.FederationResolver(http, { emptyList() }).configuration(id) }
+                val ec = runBlocking { FederationResolver(http, { emptyList() }).configuration(id) }
                 ec.checkTime(kotlin.time.Clock.System.now().epochSeconds, 120)
                 System.err.println("Entity Configuration of $id verified with its own keys; compare these thumbprints with its operator:")
                 ec.jwks.forEach { System.err.println("  " + diw.wallet.core.jose.jwkThumbprint(it)) }
                 val types = ec.metadata.keys.filter { it != "federation_entity" }
-                println(Federation.enrolment(id, ec.jwks, types))
+                println(Federation.enrolment(id, ec.jwks, types, intermediate = ec.fetchEndpoint != null))
             } catch (e: Exception) {
                 fail("cannot read the Entity Configuration of $id: ${e.message}")
             } finally {
                 http.close()
             }
+        }
+        "federation-retire" -> {
+            val file = args.getOrNull(1)?.let { File(it) } ?: fail(USAGE)
+            val reason = args.getOrNull(2)
+            if (reason != null && reason !in Federation.REVOCATION_REASONS) fail("the reason is one of ${Federation.REVOCATION_REASONS.joinToString()}")
+            val key = runCatching { Federation.publicKey(file.readText()) }.getOrElse { fail("cannot read a public key from ${file.path}: ${it.message}") }
+            println(runBlocking { Federation.retirement(key, kotlin.time.Clock.System.now().epochSeconds, reason) })
+        }
+        "federation-delegate" -> {
+            val type = args.getOrNull(1) ?: fail(USAGE)
+            val issuer = args.getOrNull(2)?.trimEnd('/') ?: fail(USAGE)
+            val days = args.getOrNull(3)?.let { d -> d.toLongOrNull()?.takeIf { it in 1..36_500 } ?: fail("days must be between 1 and 36500") }
+            val config = loadConfig()
+            val now = kotlin.time.Clock.System.now().epochSeconds
+            println(runBlocking { Federation.delegation(Federation.loadKey(config), config.federationEntityId, issuer, type, now, days?.let { now + it * 86_400 }) })
         }
         else -> fail(USAGE)
     }

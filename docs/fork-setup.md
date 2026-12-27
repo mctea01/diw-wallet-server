@@ -73,7 +73,7 @@ CI 產生的 Windows 檔案沒有 Authenticode 簽章。程式碼簽章憑證只
 - 存取權杖的 SHA-256（`DIW_ZKTLS_TOKEN_SHA256`、`DIW_ZKPASSPORT_TOKEN_SHA256` 等）。
 - 行動自然人憑證的 SP 帳號（`twfido`）：向內政部申請自己的，不可使用他人的。
 
-產生方式見 [configuration.md](configuration.md) 第 4 節「金鑰與權杖」。`.gitignore` 已排除根目錄的 `server.conf`、`*.pem` 與 `.env`。
+產生方式見 [configuration.md](configuration.md) 第 3 節。`.gitignore` 已排除根目錄的 `server.conf`、`*.pem` 與 `.env`。
 
 服務端查驗用的 zkTLS 版型包來自錢包專案的 Release，並以錢包 `core` 內建的公鑰驗證。錢包 fork 換了版型金鑰與來源時（錢包指南 3.3），服務端跟著 submodule 一起改變，不必另外設定；要用本機檔案時設 `DIW_ZKTLS_TEMPLATES_FILE`，簽章檢查不變。
 
