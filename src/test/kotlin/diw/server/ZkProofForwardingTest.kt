@@ -74,6 +74,7 @@ import org.multipaz.crypto.AsymmetricKey
 import org.multipaz.crypto.Crypto
 import org.multipaz.crypto.EcCurve
 import org.multipaz.storage.ephemeral.EphemeralStorage
+import org.multipaz.util.fromBase64Url
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.io.File
 import java.net.ServerSocket
@@ -159,16 +160,19 @@ class ZkProofForwardingTest {
     fun realProofsVerifyUnderTheirKeysOnly() = runBlocking<Unit> {
         val fixture = Json.parseToJsonElement(File("web/zk/test/fixture.json").readText()).jsonObject
         fun real(release: String, backend: String): ZkBrowserProof {
-            fun bytes(key: String) = java.util.Base64.getDecoder().decode(fixture.getValue(release).jsonObject.str(key)!!)
+            fun bytes(key: String) = fixture.getValue(release).jsonObject.str(key)!!.fromBase64Url()
             return ZkBrowserProof(backend, release, null, bytes("vk"), bytes("proof"), bytes("publicInputs"))
         }
+        val bb6Proof = real("bb6", ZkBrowserProof.BB6)
+        val bb5Proof = real("bb5", ZkBrowserProof.BB5)
+        assertEquals(2, ZkVerifyFeature.parse(ZkVerifyFeature.body(listOf(bb6Proof, bb5Proof)))?.size, "real sizes fit the request")
         val dir = Files.createTempDirectory("diw-forward").toFile()
         val native = ZkNative.load(File(dir, "native"))
         assumeTrue(native is ZkResult.Ok && ZkBackend.NOIR_ULTRAHONK in native.value.backends, "no Barretenberg in this build")
         val bb5 = BundledZkComponent(File(dir, "native"), "diw_bb5").takeIf { it.present() }?.load()?.let { zkpassportLegacyBackend(it) }
         val feature = ZkVerifyFeature { p -> ultrahonkVerify(p.backend == ZkBrowserProof.BB5, p.vk!!, p.proof, p.publicInputs, null) }
         suspend fun answer(vararg proofs: ZkBrowserProof) = feature.answer(HttpMethod.Post, ZkVerifyFeature.PATH, ZkVerifyFeature.body(proofs.toList()), "a").body
-        for (good in listOfNotNull(real("bb6", ZkBrowserProof.BB6), if (bb5 != null) real("bb5", ZkBrowserProof.BB5) else null)) {
+        for (good in listOfNotNull(bb6Proof, bb5Proof.takeIf { bb5 != null })) {
             assertEquals("""{"verified":true,"checked":1}""", answer(good), good.label)
             val changed = good.publicInputs.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
             assertEquals("""{"verified":false,"failed":1}""", answer(good, ZkBrowserProof(good.backend, "", null, good.vk, good.proof, changed)), good.label)
