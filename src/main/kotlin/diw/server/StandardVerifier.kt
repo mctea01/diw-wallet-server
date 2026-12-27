@@ -11,6 +11,8 @@ import diw.wallet.core.jose.jwkThumbprint
 import diw.wallet.core.trust.TrustRegistry
 import diw.wallet.core.status.RiskLevel
 import diw.wallet.core.util.DiwJson
+import diw.wallet.core.util.arr
+import diw.wallet.core.util.obj
 import diw.wallet.core.util.str
 import diw.wallet.core.verifier.AssuranceLevel
 import diw.wallet.core.verifier.CheckStatus
@@ -92,11 +94,11 @@ class FederatedClient private constructor(val clientId: String, val metadata: Js
             val signing = Federation.jwk(did.key.publicKey)
             val certified = Federation.jwk(x509.chain.first().ecPublicKey)
             val encryption = Crypto.createEcPrivateKey(EcCurve.P256)
-            val encryptionJwk = RequestObjectBuilder.encryptionJwk(encryption, jwkThumbprint(encryption.publicKey.toJwk()))
-            val base = RequestObjectBuilder.metadata(StandardAsk.FORMATS, encryptionJwk)
+            val base = RequestObjectBuilder.metadata(StandardAsk.FORMATS, encryption, jwkThumbprint(encryption.publicKey.toJwk()))
+            val encryptionKeys = base.obj("jwks")!!.arr("keys")!!
             val metadata = JsonObject(
                 mapOf("client_name" to JsonPrimitive(name), "response_types" to JsonArray(listOf(JsonPrimitive("vp_token")))) + base +
-                    ("jwks" to buildJsonObject { put("keys", JsonArray(listOf(signing, certified).distinctBy { it["kid"] } + encryptionJwk)) }),
+                    ("jwks" to buildJsonObject { put("keys", JsonArray(listOf(signing, certified).distinctBy { it["kid"] } + encryptionKeys)) }),
             )
             return FederatedClient("$PREFIX:$entityId", metadata, encryption, did.key, signing.str("kid")!!)
         }
