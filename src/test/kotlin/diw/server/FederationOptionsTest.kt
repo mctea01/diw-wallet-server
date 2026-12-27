@@ -424,8 +424,11 @@ class FederationOptionsTest {
         )
         private.forEach { assertFalse(FederationLookup.isPublic(InetAddress.getByName(it)), it) }
         listOf("8.8.8.8", "1.1.1.1", "2606:4700:4700::1111").forEach { assertTrue(FederationLookup.isPublic(InetAddress.getByName(it)), it) }
-        val s = server("https://anchor.example", "federation_resolve" to "true").federation!!
-        val e = assertFailsWith<FederationError> { runBlocking { s.resolve("https://127.0.0.1:${port()}", listOf("https://anchor.example"), emptyList(), null, "test") } }
-        assertTrue("not a public address" in e.message!!, e.message)
+        // Plain http lifts nothing, and a test server on loopback reaches only loopback besides.
+        listOf("https://anchor.example" to "127.0.0.1", "http://anchor.example" to "127.0.0.1", "http://127.0.0.1:${port()}" to "10.1.2.3").forEach { (own, host) ->
+            val s = server(own, "federation_resolve" to "true").federation!!
+            val e = assertFailsWith<FederationError>(own) { runBlocking { s.resolve("https://$host:${port()}", listOf(own), emptyList(), null, "test") } }
+            assertTrue("not a public address" in e.message!!, "$own: ${e.message}")
+        }
     }
 }

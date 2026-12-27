@@ -79,8 +79,8 @@ class FederationLookup internal constructor(
     private val clock: Clock,
 ) {
     private val settings = config.federation
-    /** A server on plain http is a local test: other test servers on this machine are reachable then. */
-    private val local = config.publicUrl.startsWith("http://")
+    /** A server published on loopback is a local test: other test servers on this machine are reachable then. */
+    private val local = Url(config.publicUrl).let { it.protocol.name == "http" && it.host in LOOPBACK_HOSTS }
     private val http = HttpClient(Java) {
         expectSuccess = false
         followRedirects = false
@@ -115,11 +115,10 @@ class FederationLookup internal constructor(
             .mapNotNull { runCatching { Url(it).host }.getOrNull() }.toSet()
 
     private suspend fun reachable(url: String): Boolean {
-        if (local) return true
         val host = Url(url).host
         if (host in namedHosts()) return true
         val addresses = withContext(Dispatchers.IO) { runCatching { InetAddress.getAllByName(host.removeSurrounding("[", "]")).toList() }.getOrDefault(emptyList()) }
-        return addresses.isNotEmpty() && addresses.all { isPublic(it) }
+        return addresses.isNotEmpty() && addresses.all { isPublic(it) || local && it.isLoopbackAddress }
     }
 
     private data class Question(val sub: String, val anchors: List<String>, val types: List<String>)
@@ -346,6 +345,8 @@ class FederationLookup internal constructor(
                 FederationAnchor(id, buildJsonObject { put("keys", JsonArray(keys.map { publicJwk(it) })) }.toString(), id, "user", addedAt = 0)
             }
         }
+
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "[::1]")
 
         /** Whether [address] is on the public internet: no loopback, private, link-local, shared or reserved network. */
         fun isPublic(address: InetAddress): Boolean {
