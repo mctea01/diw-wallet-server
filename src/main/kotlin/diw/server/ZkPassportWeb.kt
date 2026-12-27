@@ -1,19 +1,25 @@
 package diw.server
 
 import diw.wallet.core.zk.ZkBrowserProof
+import diw.wallet.core.zk.ZkProofCheck
 import diw.wallet.core.zkpassport.ZkPassportConfig
+import diw.wallet.core.zkpassport.ZkPassportFaceMatchApp
+import diw.wallet.core.zkpassport.ZkPassportFaceMatchKind
 import diw.wallet.core.zkpassport.ZkPassportFaceMatchRequest
 import diw.wallet.core.zkpassport.ZkPassportField
+import diw.wallet.core.zkpassport.ZkPassportPlatformApp
 import diw.wallet.core.zkpassport.ZkPassportRequest
 import diw.wallet.core.zkpassport.ZkPassportResult
 import diw.wallet.core.zkpassport.ZkPassportSession
 import diw.wallet.core.zkpassport.ZkPassportState
 import diw.wallet.core.zkpassport.ZkPassportVerifier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -47,8 +53,17 @@ data class ZkPassportAsk(
     val strict: Boolean,
     /** The language the page showed when it asked. */
     val language: String = VerifierText.DEFAULT,
+    /** Whether proofs this server cannot verify may go to a federation member. */
+    val forward: ForwardChoice = ForwardChoice.ASK,
+    /** This project's FaceMatch kinds accepted besides zkPassport's own ([ZkPassportFaceMatchKind]). */
+    val faceKinds: Set<String> = emptySet(),
+    /** The apps whose key attested comparison counts. */
+    val faceApps: List<ZkPassportFaceMatchApp> = emptyList(),
 ) {
     companion object {
+        private val PACKAGE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+        private val DIGEST = Regex("^[0-9a-f]{64}$")
+        private const val MAX_APPS = 8
         private val COUNTRY = Regex("^[A-Z]{3}$")
         private const val MAX_COUNTRIES = 40
 
@@ -71,7 +86,18 @@ data class ZkPassportAsk(
                 "Ask for at least one field or condition"
             }
             val purpose = (body["purpose"] as? JsonPrimitive)?.contentOrNull?.filter { !it.isISOControl() }?.trim()?.take(100)?.ifEmpty { null } ?: VerifierText.text(language, "purpose_default")
-            ZkPassportAsk(disclose, minAge, nationalityIn, issuingCountryIn, purpose, flag("devMode"), flag("faceMatch"), flag("strict"), language)
+            val kinds = texts("faceKinds").toSet().onEach { require(it in ZkPassportFaceMatchKind.PROJECT) { "Unknown FaceMatch kind $it" } }
+            require(kinds.isEmpty() || flag("faceMatch")) { "faceKinds goes with faceMatch" }
+            // Each entry is a package name and the SHA-256 of its signing certificate, separated by a space.
+            val apps = texts("faceApps").map { line ->
+                val parts = line.trim().split(Regex("[\\s=]+"), limit = 2)
+                val digest = parts.getOrNull(1).orEmpty().replace(":", "").lowercase()
+                require(PACKAGE.matches(parts[0]) && DIGEST.matches(digest)) { "faceApps lists a package name and the SHA-256 of its signing certificate" }
+                parts[0] to digest
+            }.groupBy({ it.first }, { it.second }).map { (id, signers) -> ZkPassportFaceMatchApp(id, signers) }
+            require(apps.size <= MAX_APPS) { "At most $MAX_APPS apps" }
+            require((ZkPassportFaceMatchKind.KEY_ATTESTATION in kinds) == apps.isNotEmpty()) { "A key attested comparison needs faceApps" }
+            ZkPassportAsk(disclose, minAge, nationalityIn, issuingCountryIn, purpose, flag("devMode"), flag("faceMatch"), flag("strict"), language, ForwardChoice.parse(body), kinds, apps)
         }
     }
 }
@@ -91,6 +117,10 @@ class ZkPassportWeb(
     private val scope: CoroutineScope,
     /** Whether the native library can verify the proofs; the page offers zkPassport only then. */
     val available: () -> Boolean = { true },
+    /** Has the proofs verified by a federation member; null when they are verified here. */
+    private val forwarding: ZkProofForwarding? = null,
+    /** The apps whose Play Integrity key this server (or its federation) publishes, for `platform` FaceMatch. */
+    val platformApps: suspend () -> List<ZkPassportPlatformApp> = { emptyList() },
     private val clock: () -> Instant = { Clock.System.now() },
 ) {
     private val domain: String = URI(publicUrl).host
@@ -103,8 +133,18 @@ class ZkPassportWeb(
         @Volatile var language: String = ask.language
         /** Set by [cancel]; a session opened after it is closed at once. */
         @Volatile var cancelled = false
-        val expiresAt: Instant get() = created + LIFETIME
-        val deadline: Instant get() = (finished ?: expiresAt) + KEPT
+        /** When the holder's app connected; it then has longer, as it reads the chip and proves. */
+        @Volatile var connected: Instant? = null
+        /** The holder did not connect or answer in time. */
+        @Volatile var expired = false
+        /** The verifier's answer to forwarding the proofs, while it is awaited. */
+        @Volatile var consent: CompletableDeferred<Boolean>? = null
+        /** Why the last forwarding gave no answer (busy, unavailable), shown while the verifier is asked again. */
+        @Volatile var forwardProblem: String? = null
+        val order: Long = TwdiwVerifier.ORDER.incrementAndGet()
+        val expiresAt: Instant get() = connected?.let { maxOf(created + LIFETIME, it + PROVING) } ?: (created + LIFETIME)
+        val deadline: Instant get() = finished?.let { it + KEPT } ?: (expiresAt + CONSENT * 2 + KEPT)
+        val open: Boolean get() = finished == null && failed == null
     }
 
     sealed interface Created {
@@ -119,14 +159,17 @@ class ZkPassportWeb(
         val now = clock()
         val s = synchronized(sessions) {
             prune(now)
-            if (sessions.size >= limits.maxSessions || sessions.values.count { it.creator == address } >= limits.perAddress) {
+            // Only running requests count: an answered or failed one is kept a few minutes for its page to read.
+            TwdiwVerifier.evictFinished(sessions, address, limits, { !it.open }, { it.creator }, { it.order })
+            val open = sessions.values.filter { it.open }
+            if (open.size >= limits.maxSessions || open.count { it.creator == address } >= limits.perAddress) {
                 return Created.Refused("Too many open sessions")
             }
             Session(token(16), token(32), ask, Instant.fromEpochSeconds(now.epochSeconds), address).also { sessions[it.id] = it }
         }
         scope.launch {
             try {
-                val opened = verifier.open(request(ask), config(), scope)
+                val opened = verifier.open(request(ask, if (ZkPassportFaceMatchKind.PLATFORM in ask.faceKinds) platformApps() else emptyList()), config().let { c -> if (forwarding == null) c else c.copy(proofChecker = { proofs -> verifyElsewhere(s, forwarding, proofs) }) }, scope)
                 s.session = opened
                 // Cancelled while connecting: cancel() found no session to close, so it is closed here.
                 if (s.cancelled) {
@@ -134,7 +177,17 @@ class ZkPassportWeb(
                     return@launch
                 }
                 // A session nobody answered ends at its expiry, so the bridge and relay connections are not left open.
-                while (isActive && !s.cancelled && clock() <= s.expiresAt && !finished(opened.state.value)) delay(1000)
+                // Once every proof has arrived the check always runs to its end.
+                while (isActive && !s.cancelled) {
+                    val state = opened.state.value
+                    if (s.connected == null && connected(state)) s.connected = clock()
+                    if (finished(state)) break
+                    if (state != ZkPassportState.Verifying && clock() > s.expiresAt) {
+                        s.expired = true
+                        break
+                    }
+                    delay(TICK)
+                }
                 if (!finished(opened.state.value)) opened.close()
                 s.finished = clock()
             } catch (e: CancellationException) {
@@ -147,10 +200,43 @@ class ZkPassportWeb(
         return Created.Ok(s)
     }
 
+    /**
+     * Has the proofs of [s] verified by a federation member as its verifier chose: asked first unless it agreed before
+     * the request, and asked again when no member gave an answer. Refusing leaves them unchecked.
+     */
+    private suspend fun verifyElsewhere(s: Session, forwarding: ZkProofForwarding, proofs: List<ZkBrowserProof>): ZkProofCheck {
+        if (s.ask.forward == ForwardChoice.NEVER) return ZkProofForwarding.unchecked(ZkProofForwarding.DECLINED, s.language)
+        var agreed = s.ask.forward == ForwardChoice.ALWAYS
+        while (true) {
+            if (!agreed && !agrees(s)) return ZkProofForwarding.unchecked(s.forwardProblem ?: ZkProofForwarding.DECLINED, s.language)
+            val answer = forwarding.check(proofs, s.creator, s.language)
+            if (answer !is ZkProofCheck.Unchecked) return answer
+            s.forwardProblem = answer.code
+            agreed = false
+        }
+    }
+
+    /** Waits for the verifier's answer on the page; none in [CONSENT] counts as no. */
+    private suspend fun agrees(s: Session): Boolean {
+        val question = CompletableDeferred<Boolean>()
+        s.consent = question
+        return try {
+            withTimeoutOrNull(CONSENT) { question.await() } ?: false
+        } finally {
+            s.consent = null
+        }
+    }
+
+    /** The verifier's answer to forwarding the proofs of [s]; false when it is not being asked. */
+    fun forward(s: Session, allow: Boolean): Boolean = s.consent?.complete(allow) ?: false
+
+    private fun connected(state: ZkPassportState) = state is ZkPassportState.Scanned || state == ZkPassportState.Generating ||
+        state is ZkPassportState.Receiving || state == ZkPassportState.Verifying || state is ZkPassportState.Done
+
     private fun finished(state: ZkPassportState) =
         state is ZkPassportState.Done || state is ZkPassportState.Failed || state == ZkPassportState.Rejected
 
-    private fun request(ask: ZkPassportAsk) = ZkPassportRequest(
+    private fun request(ask: ZkPassportAsk, platform: List<ZkPassportPlatformApp>) = ZkPassportRequest(
         domain = domain,
         name = name,
         purpose = ask.purpose,
@@ -159,7 +245,14 @@ class ZkPassportWeb(
         nationalityIn = ask.nationalityIn,
         issuingCountryIn = ask.issuingCountryIn,
         devMode = ask.devMode,
-        faceMatch = if (ask.faceMatch) ZkPassportFaceMatchRequest(strict = ask.strict) else null,
+        faceMatch = if (!ask.faceMatch) null else ZkPassportFaceMatchRequest(
+            strict = ask.strict,
+            keyAttestation = ZkPassportFaceMatchKind.KEY_ATTESTATION in ask.faceKinds,
+            selfDeclared = ZkPassportFaceMatchKind.SELF in ask.faceKinds,
+            apps = ask.faceApps,
+            platform = ZkPassportFaceMatchKind.PLATFORM in ask.faceKinds,
+            platformApps = platform,
+        ),
     )
 
     fun session(id: String, token: String?): Session? = sessions[id]?.takeIf {
@@ -179,7 +272,7 @@ class ZkPassportWeb(
         is ZkPassportState.Waiting -> state.url
         is ZkPassportState.Scanned -> state.url
         else -> null
-    }?.takeIf { clock() <= s.expiresAt }
+    }?.takeIf { !s.expired && clock() <= s.expiresAt }
 
     /** Ends the request; the page stops polling and the bridge and relay connections are closed. */
     fun cancel(s: Session) {
@@ -187,6 +280,7 @@ class ZkPassportWeb(
         // so one of the two always closes it.
         s.cancelled = true
         s.session?.close()
+        s.consent?.complete(false)
         if (s.failed == null && s.finished == null) s.failed = "cancelled"
         s.finished = clock()
     }
@@ -201,22 +295,30 @@ class ZkPassportWeb(
         val failed = s.failed
         when {
             failed != null -> { put("state", "failed"); put("code", failed) }
-            state == null || state == ZkPassportState.Connecting -> put("state", if (clock() > s.expiresAt) "expired" else "connecting")
+            s.expired || (state !is ZkPassportState.Done && state !is ZkPassportState.Failed && state != ZkPassportState.Rejected &&
+                state != ZkPassportState.Verifying && clock() > s.expiresAt) -> put("state", "expired")
+            state == null || state == ZkPassportState.Connecting -> put("state", "connecting")
             state is ZkPassportState.Waiting -> waiting("waiting", state.url, s)
             state is ZkPassportState.Scanned -> waiting("scanned", state.url, s)
             state == ZkPassportState.Generating -> put("state", "generating")
             state is ZkPassportState.Receiving -> { put("state", "receiving"); put("received", state.received); put("total", state.total) }
+            // The proofs wait for the verifier to agree that a federation member verifies them.
+            state == ZkPassportState.Verifying && s.consent != null -> {
+                put("state", "confirm")
+                s.forwardProblem?.let { put("problem", Msg("forward_$it"), s.language) }
+            }
             state == ZkPassportState.Verifying -> put("state", "verifying")
             state is ZkPassportState.Done -> { put("state", "done"); put("result", result(state.result, s.ask, s.language)) }
             state == ZkPassportState.Rejected -> put("state", "rejected")
-            state is ZkPassportState.Failed -> { put("state", "failed"); put("code", state.code) }
+            // A connection lost after the holder answered is not a relay that cannot be reached.
+            state is ZkPassportState.Failed -> { put("state", "failed"); put("code", if (state.code == "connection" && s.connected != null) "connection_lost" else state.code) }
         }
+        put("expiresAt", s.expiresAt.toEpochMilliseconds())
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.waiting(name: String, url: String, s: Session) {
-        put("state", if (clock() > s.expiresAt) "expired" else name)
+        put("state", name)
         put("links", WalletLinks.json(links(url), s.language))
-        put("expiresAt", s.expiresAt.toEpochMilliseconds())
     }
 
     /** The verdict as the page shows it: what the proofs establish, with the checker's error codes. */
@@ -224,6 +326,7 @@ class ZkPassportWeb(
         val accepted = r.verified && r.errors.isEmpty() && !r.devMode && (r.csca?.allAnchored ?: true)
         put("accepted", accepted)
         put("summary", when {
+            r.errors.any { it.startsWith(UNCHECKED) } -> Msg("zkp_sum_unchecked")
             !r.verified -> Msg("zkp_sum_invalid")
             r.errors.isNotEmpty() -> Msg("zkp_sum_mismatch")
             r.devMode -> Msg("zkp_sum_test")
@@ -282,6 +385,7 @@ class ZkPassportWeb(
             }
         }
         put("browserProofs", r.proofs.size)
+        r.checkedBy?.let { put("checkedBy", it) }
     }
 
     private fun token(bytes: Int): String = ByteArray(bytes).also(random::nextBytes).toBase64Url()
@@ -289,6 +393,12 @@ class ZkPassportWeb(
     companion object {
         /** A holder scans, reads the chip and proves on the phone, which takes longer than a credential presentation. */
         val LIFETIME = 10.minutes
+        /** From the holder's first answer: old phones read the chip twice and prove for many minutes. */
+        val PROVING = 30.minutes
+        /** How long the verifier may take to agree to forwarding the proofs. */
+        val CONSENT = 10.minutes
+        private const val TICK = 500L
+        private const val UNCHECKED = "proof_unchecked:"
         val KEPT = 5.minutes
         const val DIW_PACKAGE = WalletLinks.DIW_PACKAGE
 

@@ -4,6 +4,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import diw.wallet.core.profile.bonds.BondsAgeRequest
 import diw.wallet.core.util.str
 import diw.wallet.core.verifier.VerifierCatalog
 import io.ktor.http.ContentType
@@ -20,8 +21,12 @@ import io.ktor.server.routing.post
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.security.MessageDigest
 import kotlin.time.Clock
 
@@ -45,12 +50,18 @@ private fun ApplicationCall.pageLanguage(): String = language().also {
     response.header("Vary", "Accept-Language, Cookie")
 }
 
+/** Where the page's Bonds age proofs are verified: on this server, or whole (proof, credential and trust) by a member. */
+enum class WebAge { HERE, MEMBER }
+
 fun Route.verifierRoutes(
     verifier: TwdiwVerifier,
     standard: StandardVerifier?,
     accessToken: String?,
     zk: VerifierZk? = null,
     zkPassport: ZkPassportWeb? = null,
+    forwarding: ZkProofForwarding? = null,
+    /** How age proofs can be checked now; the keys of this server's own verifier arrive after it started. */
+    age: () -> WebAge? = { null },
 ) {
     VerifierText.install()
     val tokenHash = accessToken?.let { MessageDigest.getInstance("SHA-256").digest(it.encodeToByteArray()) }
@@ -85,10 +96,19 @@ fun Route.verifierRoutes(
     val zkWeb = zk != null && ZkWebAssets.available
     get("/api/vp/presets") {
         val language = call.pageLanguage()
+        val hosts = forwarding?.hosts().orEmpty()
+        val platform = zkPassport?.takeIf { it.available() }?.platformApps?.invoke().orEmpty().isNotEmpty()
         // The credentials and claims the wallet core knows, for the page's claim choices.
         val catalog = VerifierText.withLanguage(language) { VerifierCatalog.json(language) }
         call.respondJson(buildJsonObject {
-            put("presets", VerifierPresets.json(language).let { if (zkPassport?.available?.invoke() == true) JsonArray(it + VerifierPresets.zkPassport(language)) else it })
+            put("presets", JsonArray(buildList {
+                addAll(VerifierPresets.json(language, standard?.morePresets.orEmpty()))
+                age()?.let { add(VerifierPresets.age(language, forwarded = it == WebAge.MEMBER)) }
+                if (zkPassport?.available?.invoke() == true) add(VerifierPresets.zkPassport(language))
+            }))
+            // Proofs this server cannot verify go to these members, once the page's user agrees.
+            if (forwarding != null) putJsonObject("forward") { putJsonArray("hosts") { hosts.forEach { add(JsonPrimitive(it)) } } }
+            put("zkPassportPlatform", platform)
             put("standard", standard != null)
             put("catalog", catalog)
             put("zkWeb", zkWeb)
@@ -112,6 +132,14 @@ fun Route.verifierRoutes(
         }
     }
     if (zkPassport != null) zkPassportRoutes(zkPassport, zk, ::headersOk)
+    // The QR code of an age request the page made at /api/zkp/sessions, here or at the member that has the feature.
+    get("/verify/age/qr.svg") {
+        val request = call.request.queryParameters["request"]?.takeIf { age() != null && it.length <= MAX_AGE_REQUEST }
+            ?.takeIf { runCatching { BondsAgeRequest.parse(it) }.isSuccess }
+            ?: return@get call.respondText("not found", status = HttpStatusCode.NotFound)
+        call.response.header("Cache-Control", "no-store")
+        call.respondText(qrSvg(request), ContentType.Image.SVG)
+    }
 
     // The government wallet's dialect (TWDIW cards, Bonds' self-issued card).
     post("/api/oidvp/sessions") {
@@ -185,6 +213,12 @@ fun Route.verifierRoutes(
     if (standard != null) standardVerifierRoutes(standard, ::headersOk, zk?.takeIf { zkWeb })
 }
 
+private const val MAX_AGE_REQUEST = 2048
+
+/** The `allow` of a forwarding answer; null when the body has none. */
+private suspend fun ApplicationCall.allowed(): Boolean? =
+    (receiveLimited(1 shl 10)?.let { StandardVerifier.parseJson(it) }?.get("allow") as? JsonPrimitive)?.booleanOrNull
+
 /** zkPassport on the web verifier: a request link and QR code, the state by polling, and the checked proofs. */
 private fun Route.zkPassportRoutes(web: ZkPassportWeb, zk: VerifierZk?, headersOk: (String?) -> Boolean) {
     post("/api/zkpassport/sessions") {
@@ -223,6 +257,14 @@ private fun Route.zkPassportRoutes(web: ZkPassportWeb, zk: VerifierZk?, headersO
         val link = links.firstOrNull { it.id == call.request.queryParameters["link"] && !it.url.startsWith("intent:") } ?: links.first()
         call.response.header("Cache-Control", "no-store")
         call.respondText(qrSvg(link.url), ContentType.Image.SVG)
+    }
+    // The verifier's answer to forwarding the proofs to a federation member, while the session asks for it.
+    post("/api/zkpassport/sessions/{id}/forward") {
+        val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        val allow = call.allowed() ?: return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "allow is true or false")
+        if (!web.forward(s, allow)) return@post call.respondError(HttpStatusCode.Conflict, "conflict", "This session is not asking")
+        call.respondJson(buildJsonObject { put("state", "verifying") })
     }
     post("/api/zkpassport/sessions/{id}/cancel") {
         val s = web.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
@@ -318,6 +360,16 @@ private fun Route.standardVerifierRoutes(standard: StandardVerifier, headersOk: 
         call.response.header("Cache-Control", "no-store")
         call.askedLanguage()?.let { s.language = it }
         call.respondJson(standard.state(s))
+    }
+    // Checks the answer again with its zero-knowledge proofs verified by a federation member, as the verifier agreed to.
+    post("/api/vp/sessions/{id}/forward") {
+        val s = standard.session(call.parameters["id"].orEmpty(), call.request.queryParameters["token"])
+            ?: return@post call.respondError(HttpStatusCode.NotFound, "not_found", "Unknown or expired session")
+        if (call.allowed() != true) return@post call.respondError(HttpStatusCode.BadRequest, "invalid_request", "allow is true")
+        call.askedLanguage()?.let { s.language = it }
+        val result = standard.forward(s) ?: return@post call.respondError(HttpStatusCode.Conflict, "conflict", "This session has no answer yet")
+        call.response.header("Cache-Control", "no-store")
+        call.respondJson(buildJsonObject { put("state", "done"); put("result", result) })
     }
     // The page ends its session when it is cancelled, replaced by a new attempt or closed (navigator.sendBeacon).
     post("/api/vp/sessions/{id}/cancel") {
