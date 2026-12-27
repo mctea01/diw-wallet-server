@@ -79,6 +79,9 @@ update this file in the same change.
 - The zkPassport prover downloads the BN254 CRS (the public Aztec Ignition
   ceremony transcript prefix) and the registry data and circuit artifacts
   the zkPassport project publishes.
+- The zkPDF prover (the zkpdf feature and diw-server prover) downloads the
+  circuits and verification keys from the wallet project's releases (pinned
+  hashes) and the same CRS.
 
 ========================================================================
 5. Development and test tools (not shipped)

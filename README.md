@@ -30,7 +30,7 @@
 | `oid4vp` | 手機當查驗方做線上查驗時的轉送信箱 |
 | `zkpassport` | 只替自己的錢包產生 zkPassport 證明（建議另一台） |
 | `zkpdf` | 只替自己的錢包產生 zkPDF 證明（建議另一台） |
-| `diw-server prover` | 不需設定的臨時證明器，在家用電腦以 QR Code 配對 |
+| `diw-server prover` | 不需設定的臨時證明器（zkPassport、zkPDF 證明與 zkTLS 查驗），在家用電腦以 QR Code 配對 |
 
 每個功能的細節、必填設定與 secret 見 [docs/configuration.md](docs/configuration.md)。
 

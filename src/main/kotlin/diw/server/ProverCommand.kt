@@ -4,6 +4,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import diw.wallet.core.profile.bonds.BondsAgeRequest
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.CoroutineScope
@@ -33,12 +34,23 @@ import javax.net.ssl.SSLSocket
 
 private const val PROVER_USAGE = "usage: diw-server prover [--port <port>] [--address <ip>]"
 
+/** Settings of diw-server prover taken from the environment (DIW_<KEY>). */
+private val FROM_ENVIRONMENT = listOf(
+    "zkpassport_rpc", "zkpassport_sepolia_rpc", "zkpassport_queue", "zktls_templates_file", "zktls_template_keys_file", "zktls_extra_roots_file",
+)
+
+/** What a temporary prover can offer, with the names shown on its console. */
+private val PROVER_FEATURES = linkedMapOf(
+    ServerConfig.FEATURE_ZKPASSPORT to "zkPassport", ServerConfig.FEATURE_ZKPDF to "zkPDF", ServerConfig.FEATURE_ZKTLS to "zkTLS",
+)
+
 /**
- * `diw-server prover`: a temporary zkPassport prover for wallets on this network (DESIGN 3.10). It needs no settings
- * file. A TLS front on every interface admits private peers only and forwards to the server on loopback; its
- * certificate is made for this run and pinned by the wallet through the one-time QR code printed here (never in a
- * log), so phones whose release builds refuse clear text still connect. DIW_DATA_DIR (default ~/.diw-server) keeps
- * the CRS between runs; DIW_ZKPASSPORT_RPC, DIW_ZKPASSPORT_SEPOLIA_RPC and DIW_ZKPASSPORT_QUEUE apply as on a server.
+ * `diw-server prover`: a temporary prover for wallets on this network (DESIGN 3.10): zkPassport and zkPDF proofs, and
+ * the verifier's side of zkTLS queries, as far as this build's native library has them. It needs no settings file. A
+ * TLS front on every interface admits private peers only and forwards to the server on loopback; its certificate is
+ * made for this run and pinned by the wallet through the one-time QR code printed here (never in a log), so phones
+ * whose release builds refuse clear text still connect. DIW_DATA_DIR (default ~/.diw-server) keeps the CRS, the
+ * circuits and the key that signs zkTLS receipts between runs; the settings in [FROM_ENVIRONMENT] apply as on a server.
  */
 internal fun runProver(args: List<String>) {
     var port = 8090
@@ -53,19 +65,25 @@ internal fun runProver(args: List<String>) {
         i++
     }
     val host = address ?: lanAddress() ?: fail("no private network address found; name one with --address")
-    if (!ZkPassportPairing.privateAddress(host)) fail("$host is not a private network address")
+    if (!ProverPairing.privateAddress(host)) fail("$host is not a private network address")
     val publicUrl = "https://${if (':' in host) "[$host]" else host}:$port"
     val inner = ServerSocket(0, 0, InetAddress.getLoopbackAddress()).use { it.localPort }
     val env = System.getenv()
+    val dataDir = env["DIW_DATA_DIR"]?.takeIf { it.isNotBlank() } ?: File(System.getProperty("user.home"), ".diw-server").path
+    // Wallets reach a zkTLS verifier on RFC 1918 IPv4 addresses only, so not over Tailscale or IPv6.
+    val features = listOfNotNull(ServerConfig.FEATURE_ZKPASSPORT, ServerConfig.FEATURE_ZKPDF, ServerConfig.FEATURE_ZKTLS.takeIf { BondsAgeRequest.lanHost(host) })
     val values = mutableMapOf(
         "public_url" to publicUrl,
-        "features" to ServerConfig.FEATURE_ZKPASSPORT,
+        "features" to features.joinToString(","),
         "listen_host" to "127.0.0.1",
         "listen_port" to inner.toString(),
         "trust_forwarded" to "false",
-        "data_dir" to (env["DIW_DATA_DIR"]?.takeIf { it.isNotBlank() } ?: File(System.getProperty("user.home"), ".diw-server").path),
+        "data_dir" to dataDir,
+        // Apart from a server's own signing.pem in the same directory: this key names no public address.
+        "signing_key_file" to File(dataDir, "prover-signing.pem").path,
+        "zktls_max_sessions" to "4",
     )
-    for (key in listOf("zkpassport_rpc", "zkpassport_sepolia_rpc", "zkpassport_queue")) {
+    for (key in FROM_ENVIRONMENT) {
         env[ConfigKeys.get(key)!!.env]?.takeIf { it.isNotBlank() }?.let { values[key] = it.trim() }
     }
     val config = try {
@@ -75,16 +93,22 @@ internal fun runProver(args: List<String>) {
     }
     if (!config.dataDir.isDirectory && !config.dataDir.mkdirs()) fail("cannot create data directory ${config.dataDir}")
     val tls = ProverTls.create(publicUrl)
-    val server = Server(config, zkPassportCertificateSha256 = tls.certificateSha256)
+    val server = Server(config, proverCertificateSha256 = tls.certificateSha256)
     server.prepare(CoroutineScope(SupervisorJob()))
-    if (!server.healthy) System.err.println("diw-server: the native library has no UltraHonk prover; proofs fail until a build with zkpdf is used")
+    val offered = server.pairedFeatures
+    val missing = PROVER_FEATURES.keys - offered.toSet()
+    if (missing.isNotEmpty()) {
+        val reason = if (ServerConfig.FEATURE_ZKTLS !in features && missing.size == 1) "wallets reach it on 10.x, 172.16-31.x and 192.168.x addresses only"
+            else "this build's native library does not have it"
+        System.err.println("diw-server: not offered: ${missing.joinToString { PROVER_FEATURES.getValue(it) }} ($reason)")
+    }
     embeddedServer(CIO, port = inner, host = "127.0.0.1") { module(server) }.start(wait = false)
     try {
         tls.serve(port, inner)
     } catch (e: java.io.IOException) {
         fail("cannot listen on port $port: ${e.message}")
     }
-    val pairing = server.zkPassportPairing!!
+    val pairing = server.pairing!!
     // The classic Windows console shows ANSI colours as text; Windows Terminal (WT_SESSION) draws them.
     val image = if (System.getProperty("os.name").orEmpty().startsWith("Windows") && System.getenv("WT_SESSION") == null) {
         // In the user's own data directory, not the shared temporary one: the code is a secret until it is used.
@@ -100,7 +124,7 @@ internal fun runProver(args: List<String>) {
             print(terminalQr(link))
         }
         println(link)
-        println("zkPassport prover at $publicUrl. Scan this one-time code with the wallet; it expires in 10 minutes.")
+        println("Prover at $publicUrl for ${offered.joinToString { PROVER_FEATURES.getValue(it) }.ifEmpty { "nothing" }}. Scan this one-time code with the wallet; it expires in 10 minutes.")
         println("Enter: a new code (for another phone or after it expired). Ctrl+C: stop; every session and job ends with it.")
     }
     show()
@@ -121,7 +145,7 @@ internal class ProverTls private constructor(private val context: SSLContext, va
         Thread({
             while (!listener.isClosed) {
                 val client = runCatching { listener.accept() as SSLSocket }.getOrNull() ?: continue
-                if (!ZkPassportPairing.privateAddress(client.inetAddress.hostAddress) || !slots.tryAcquire()) {
+                if (!ProverPairing.privateAddress(client.inetAddress.hostAddress) || !slots.tryAcquire()) {
                     runCatching { client.close() }
                     continue
                 }
@@ -196,7 +220,7 @@ private fun lanAddress(): String? {
         .filter { n -> runCatching { n.isUp && !n.isLoopback && !n.isVirtual }.getOrDefault(false) && skipped.none { n.name.startsWith(it) } }
         .flatMap { it.inetAddresses.toList() }
         .filterIsInstance<Inet4Address>()
-        .filter { ZkPassportPairing.privateAddress(it.hostAddress) && !it.isLoopbackAddress }
+        .filter { ProverPairing.privateAddress(it.hostAddress) && !it.isLoopbackAddress }
         .map { it.hostAddress }
     return candidates.minByOrNull {
         when {

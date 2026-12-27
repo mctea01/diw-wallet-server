@@ -32,7 +32,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** One-time QR pairing for a temporary prover (DESIGN 3.10), driven as the wallet would; fictional chip data. */
-class ZkPassportPairingTest {
+class ProverPairingTest {
     private val b64 = Base64.getUrlEncoder().withoutPadding()
     private val b64d = Base64.getUrlDecoder()
 
@@ -48,10 +48,10 @@ class ZkPassportPairingTest {
     @Test
     fun onlyPrivateAddressesAndATokenUnlessPairing() {
         for (a in listOf("127.0.0.1", "::1", "192.168.1.2", "10.1.2.3", "172.16.0.9", "100.100.1.1", "169.254.3.4", "fd12::1", "[fe80::1%eth0]")) {
-            assertTrue(ZkPassportPairing.privateAddress(a), a)
+            assertTrue(ProverPairing.privateAddress(a), a)
         }
         for (a in listOf("8.8.8.8", "100.128.0.1", "2001:db8::1", "example.org", "", "192.168.1.2.example.org")) {
-            assertFalse(ZkPassportPairing.privateAddress(a), a)
+            assertFalse(ProverPairing.privateAddress(a), a)
         }
         config()
         assertFailsWith<IllegalArgumentException> { config(pairing = false) }
@@ -67,11 +67,11 @@ class ZkPassportPairingTest {
             )
         }
         val pin = ByteArray(32) { 7 }
-        val server = Server(config(), zkPassportProving = proving, zkPassportAvailable = true, zkPassportCertificateSha256 = pin)
+        val server = Server(config(), zkPassportProving = proving, zkPassportAvailable = true, proverCertificateSha256 = pin)
         application { module(server) }
         fun json(r: String) = Json.parseToJsonElement(r).jsonObject
 
-        val link = server.zkPassportPairing!!.newLink()
+        val link = server.pairing!!.newLink()
         val query = URI(link).rawSchemeSpecificPart.substringAfter('?').split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
         assertEquals("https://192.168.1.20:8090", query["u"])
         assertTrue(pin.contentEquals(b64d.decode(query["c"])))
@@ -83,23 +83,23 @@ class ZkPassportPairingTest {
             setBody(buildJsonObject { put("nonce", b64.encodeToString(nonce)); put("mac", b64.encodeToString(mac)) }.toString())
         }
         assertEquals(HttpStatusCode.Unauthorized, pair(ByteArray(32)).status)
-        val good = ZkPassportPairing.hmac(secret, "diw-prover pair v1".encodeToByteArray(), nonce)
+        val good = ProverPairing.hmac(secret, "diw-prover pair v1".encodeToByteArray(), nonce)
         val paired = pair(good)
         assertEquals(HttpStatusCode.OK, paired.status)
         assertEquals(HttpStatusCode.Gone, pair(good).status, "a code pairs once")
         val p = json(paired.bodyAsText())
         val session = p["session"]!!.jsonPrimitive.content
         val key = SecretKeySpec(
-            ZkPassportPairing.hmac(secret, "diw-prover session v1".encodeToByteArray(), nonce + b64d.decode(p["nonce"]!!.jsonPrimitive.content)), "AES",
+            ProverPairing.hmac(secret, "diw-prover session v1".encodeToByteArray(), nonce + b64d.decode(p["nonce"]!!.jsonPrimitive.content)), "AES",
         )
 
         var counter = 0L
         fun auth(method: String, path: String, n: Long = ++counter): Pair<String, Long> {
             val claims = buildJsonObject { put("n", n); put("m", method); put("p", path) }.toString().encodeToByteArray()
-            return "DIW-Session $session." + ZkPassportPairing.encrypt(key, claims, "diw-prover auth v1 $session") to n
+            return "DIW-Session $session." + ProverPairing.encrypt(key, claims, "diw-prover auth v1 $session") to n
         }
         fun open(body: String, n: Long): JsonObject = json(
-            ZkPassportPairing.decrypt(key, json(body)["sealed"]!!.jsonPrimitive.content, "$session $n response")!!.decodeToString(),
+            ProverPairing.decrypt(key, json(body)["sealed"]!!.jsonPrimitive.content, "$session $n response")!!.decodeToString(),
         )
         val request = buildJsonObject {
             put("sod", Base64.getEncoder().encodeToString(byteArrayOf(0x77, 0x01)))
@@ -112,7 +112,7 @@ class ZkPassportPairingTest {
         suspend fun submit(h: String, sealedFor: Long) = client.post("/zkpassport/v1/jobs") {
             header("Authorization", h)
             contentType(ContentType.Application.Json)
-            setBody(buildJsonObject { put("sealed", ZkPassportPairing.encrypt(key, request, "$session $sealedFor request")) }.toString())
+            setBody(buildJsonObject { put("sealed", ProverPairing.encrypt(key, request, "$session $sealedFor request")) }.toString())
         }
         val created = submit(header, n)
         assertEquals(HttpStatusCode.Accepted, created.status, created.bodyAsText())

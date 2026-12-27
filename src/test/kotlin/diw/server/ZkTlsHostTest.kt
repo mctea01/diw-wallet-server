@@ -71,7 +71,7 @@ class ZkTlsHostTest {
 
     /** A pack holding the synthetic record page on [port], signed with the test key, as a file. */
     private suspend fun packFile(port: Int, directory: File = dir()): File {
-        val pack = ZkTemplatePack(VERSION.incrementAndGet(), Clock.System.now(), listOf(ZkTlsRecordPage.profile(port)), emptyList())
+        val pack = ZkTemplatePack(packVersion.incrementAndGet(), Clock.System.now(), listOf(ZkTlsRecordPage.profile(port)), emptyList())
         return File(directory, "pack.jwt").apply { writeText(ZkTemplatePack.sign(pack, AsymmetricKey.AnonymousExplicit(packKey, Algorithm.ES256))) }
     }
 
@@ -143,7 +143,7 @@ class ZkTlsHostTest {
     fun aPackSignedWithAnotherKeyIsNotInstalled() = runBlocking<Unit> {
         val before = ZkTlsProfiles.packVersion
         val other = Crypto.createEcPrivateKey(EcCurve.P256)
-        val pack = ZkTemplatePack(VERSION.incrementAndGet() + 1_000_000, Clock.System.now(), listOf(ZkTlsRecordPage.profile(9443)), emptyList())
+        val pack = ZkTemplatePack(packVersion.incrementAndGet() + 1_000_000, Clock.System.now(), listOf(ZkTlsRecordPage.profile(9443)), emptyList())
         val file = File(dir(), "other.jwt").apply { writeText(ZkTemplatePack.sign(pack, AsymmetricKey.AnonymousExplicit(other, Algorithm.ES256))) }
         ZkTemplates(HttpClient(Java), dir(), file, listOf(packKey.publicKey)).refresh()
         assertEquals(before, ZkTlsProfiles.packVersion)
@@ -166,7 +166,7 @@ class ZkTlsHostTest {
     fun concurrentRequestsStayWithinTheLimits() = runBlocking<Unit> {
         val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path, "zktls_max_sessions" to "5", "zktls_per_address" to "100")))
         val host = server.zkTls!!
-        val results = (1..20).map { async(Dispatchers.Default) { host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1") } }.awaitAll()
+        val results = (1..20).map { async(Dispatchers.Default) { host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1", server.jobs) } }.awaitAll()
         assertEquals(5, results.count { it is ZkTlsHost.Created.Ok })
         assertTrue(results.filterIsInstance<ZkTlsHost.Created.Refused>().all { it.status == HttpStatusCode.TooManyRequests })
     }
@@ -176,7 +176,7 @@ class ZkTlsHostTest {
         val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path)))
         application { module(server) }
         val host = server.zkTls!!
-        val created = assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1"))
+        val created = assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1", server.jobs))
         val ws = createClient { install(WebSockets) }
         runCatching { ws.webSocket("/zktls/sessions/${created.session.id}/ws") { close() } }
         val status = withTimeout(30_000) {
@@ -271,9 +271,7 @@ class ZkTlsHostTest {
             }
         }
     }
-
-    companion object {
-        /** Template pack versions only grow across the tests of one JVM (the installed pack is shared). */
-        private val VERSION = AtomicLong(Clock.System.now().epochSeconds)
-    }
 }
+
+/** Template pack versions only grow across the tests of one JVM (the installed pack is shared). */
+internal val packVersion = AtomicLong(Clock.System.now().epochSeconds)

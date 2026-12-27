@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-27（zkPDF 證明器：已取消的工作不再短暫變回執行中）。變更細節看 git 紀錄與各列備註。
+最後更新：2026-12-27（臨時證明器也支援 zkPDF 與 zkTLS）。變更細節看 git 紀錄與各列備註。
 
 這一頁是服務端狀態的唯一來源：功能做到哪裡、還缺什麼、哪些等實機驗收。README 只寫功能一覽與快速開始，[deploy.md](deploy.md) 寫部署步驟，[configuration.md](configuration.md) 寫各功能的設定，[DESIGN.md](DESIGN.md) 只寫設計與理由，這些都不記錄進度。錢包本身的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -32,7 +32,7 @@
 | Play Integrity `/integrity/v1/*`（zkPassport 官方 Android 人臉比對電路的平台完整性等級） | `play-integrity` | 可用；2026-12-27 實機權杖已能解開並通過檢查，用它產生的證明待重測 | `IntegrityHostTest` | Cloud 專案編號與兩把金鑰只放 secret，`/info` 只列金鑰雜湊；需要原生程式庫算雜湊（自錢包 PR #209 起只需 `oprf`，相容版即可）；使用者要在 Play Console 下載回應加密金鑰並設定；`play_integrity_public` 可讓其他人的錢包免權杖使用（預設關）；`play_integrity_upstream` 讓沒有金鑰的服務端不經聯盟轉給公開模式的服務端（上游以這台的位址計次） |
 | 自己的 zkPassport 證明器 `/zkpassport/v1/jobs` | `zkpassport` | 可用 | `ZkPassportHostTest`、`ZkPassportClientInteropTest` | 需要含 `zkpdf` 的原生程式庫；1 GB 主機可能不夠；本專案 FaceMatch（手機比對並簽署後轉送）的金鑰證明版電路由錢包 release `zkpassport-facematch-v1` 提供（2026-11-15 已發佈）；2026-12-10 起電路版本依鏈上電路註冊表的最新根選擇（內建 0.23.0 為退回版本）；2026-12-27 修正平台完整性人臉比對以 `acir_input` 失敗（錢包 PR #262：兩張以上中繼憑證的鏈、Google 簽章的高 s 值），轉送時實際證明的那一台要更新 |
 | OpenID4VP 轉送信箱 `/oid4vp/v1/*` | `oid4vp` | 可用 | `Oid4vpMailboxTest`（以錢包 core 的用戶端對路由） | 手機查驗方的線上查驗；只轉存加密回應。不含在 `relay` 裡，P5 以前設定的服務端要在 `features` 加上 `oid4vp`（需要 `oid4vp_token_sha256` 或 `zktls_token_sha256`），否則錢包的「經服務端轉送」會被拒（錢包現在會先讀 `/info` 並說明） |
-| 臨時證明器 `diw-server prover` | 指令 | 可用 | `ZkPassportPairingTest` | 內網限定、一次性 QR 配對 |
+| 臨時證明器 `diw-server prover` | 指令 | 可用；2026-12-27 起同一次配對可用於 zkPassport、zkPDF 與 zkTLS。同日在 4 CPU 的開發機以錢包 core 的配對用戶端經 TLS 前端走完：zkPDF 真實證明（手機版電路）59 秒並在錢包端驗證通過，zkTLS 真實查驗並取得回執。尚未以手機驗收 | `ProverPairingTest`、`PairedProverTest`、`ZkPassportClientInteropTest` | 內網限定、一次性 QR 配對；實際可用的項目看原生程式庫，下載版要等 `prover.yml` 加入 `tlsn` 後的發佈才有 zkTLS（見第 4 節） |
 | 健康檢查與版本資訊 `/healthz`、`/info` | 固定 | 可用 | `ServerTest`、`ConfigTest` | |
 | 舊版設定檔升級 `diw-server config-upgrade` | 指令；啟動時自動（`config_upgrade`） | 可用；沒有在實際主機上升級過 | `ConfigUpgradeTest` | 保留值與使用者註解、列出新設定、留 `.bak`；systemd 靠服務檔的 `ExecStartPre`（舊服務檔要重新複製），compose 與雲端平台要手動執行，見 [deploy.md](deploy.md) 第 2 節 |
 | 原生程式庫按需載入與 Linux 相容版 | `native_library` | 可用；在 Debian 10、11、12 與 Ubuntu 22.04 容器實測改用相容版並載入 TLSNotary，zkTLS 端對端測試以相容版通過；沒有在不支援 x86-64-v2 的實體 CPU 上驗證 | `ServerTest`、`ZkTlsHostTest` | 相容版沒有 zkPDF 與 zkPassport；完整版需要 glibc 2.38 與 libstdc++ 13 |
@@ -61,6 +61,7 @@
 - 穩定版發佈 workflow 貼上後的第一次實際發佈（尚未執行過）。
 - 完整版 Linux 程式庫改以 Zig 與靜態 libc++ 建置（錢包 `DIW_ZK_LINUX_LIBCXX=1`），讓 zkPassport 等完整功能也能在舊系統使用；預設尚未開啟，見錢包 STATUS。
 - GraalVM 原生執行檔的 glibc 下限（2.34）沒有降低；舊系統請用 JVM 版。
+- `prover.yml` 的 `DIW_ZK_FEATURES` 要加 `tlsn`，臨時證明器的下載才提供 zkTLS；workflow 待使用者貼上。貼上前的建置照常可用於 zkPassport 與 zkPDF。
 - `docker-image.yml` 的 `native` 與 `prover.yml` 的 `linux-x86_64`（`library`、`native`）要從 `ubuntu-latest` 改成 `ubuntu-24.04`：ubuntu-26.04 runner 用 amd64v3 套件，C 啟動檔把執行檔標成 x86-64-v3，程式庫也會連到 glibc 2.43。Workflow 已由使用者貼上。
 - GraalVM 原生執行檔只有 zkTLS 查驗（含回執）有端對端測試；其他需要原生程式庫的功能（`oprf`、`play-integrity`、`zkpassport`、`zkpdf`、`bonds_age_verify`）沒有對原生執行檔測試過。UniFFI 綁定的設定已完整，但這些功能自己的反射需求仍只靠 tracing agent。
 - OpenID4VP 轉送信箱：新增路由後的 GraalVM 原生中繼資料（`tools/native-metadata.sh`，需 GraalVM 21）尚未重新產生，原生執行檔版可能缺少這組路由用到的反射設定。
@@ -76,7 +77,7 @@
 - 兩台手機透過 OpenID4VP 轉送信箱完成線上查驗。
 - 網頁查驗端的 `verifier_zk`：以完整版原生程式庫對真實的文件衍生憑證（zkPDF）與 zkPassport 回應（官方 App 與本錢包）驗證，並在 Chrome、Safari、Firefox 執行瀏覽器 WASM 重新驗證。
 - 網頁查驗端以實際皮夾出示：本錢包、EUDI 參考皮夾與 Multipaz 皮夾掃描或直接開啟、Chrome／Safari 的數位憑證 API（含附錄 C 的 mdoc）；本錢包出示真實護照衍生憑證（台灣 CSCA）與 Bonds 戶籍問答。自動測試以模擬持卡人涵蓋 W3C JWT 憑證，以錢包 core 的持有端涵蓋護照衍生憑證（測試 CSCA）與 Bonds 戶籍問答，mdoc 與附錄 C 回應的驗證沿用錢包 core 的測試。
-- 臨時證明器在真正的 Windows、macOS 與 Linux ARM64 上執行。
+- 臨時證明器在真正的 Windows、macOS 與 Linux ARM64 上執行，並以手機配對後產生 zkPDF 證明與 zkTLS 查驗（含防火牆允許隨機的內網埠）。
 - 在實際主機上升級舊設定檔：systemd 服務檔的 `ExecStartPre`（`-+` 前綴與 `env -u`）、compose 的 `config-upgrade` 指令與原生執行檔版。
 - 相容版程式庫在使用者 1 GB VPS（以 `diw-server native-check` 確認）與不支援 x86-64-v2 的 CPU 上執行。
 
@@ -96,7 +97,7 @@
 | JDK | 21（jlink 執行環境）；原生執行檔用 GraalVM Community 25 |
 | 錢包 `core` 與原生程式庫 | submodule `wallet/` 釘選的 commit |
 | 網頁查驗端的瀏覽器驗證程式 | `@aztec-foundation/bb.js` 6.2.0、`@aztec/bb.js` 5.3.0、esbuild 0.25.12（`web/zk/package-lock.json`；主版本與錢包原生程式庫的 Barretenberg 一致，原生為 6.0.0 與 5.0.0） |
-| CI 建置的原生功能 | 映像：`openac,tlsn,oprf,zkpdf,bb5`；臨時證明器：`zkpdf,bb5`；Linux 相容版去掉 `zkpdf,bb5`（保留 `oprf`） |
+| CI 建置的原生功能 | 映像：`openac,tlsn,oprf,zkpdf,bb5`；臨時證明器：`zkpdf,bb5`（workflow 貼上後為 `zkpdf,bb5,tlsn`）；Linux 相容版去掉 `zkpdf,bb5`（保留 `oprf`） |
 | Linux 相容版的建置工具 | Zig 0.14.1（錢包 `zkpdf-prover/tools/zig.py` 釘選雜湊）、cargo-zigbuild 0.20.1 |
 
 版本以 `gradle/libs.versions.toml` 與 submodule 指標為準；升級由 Renovate 開 PR。

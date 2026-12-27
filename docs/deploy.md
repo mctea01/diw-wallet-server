@@ -10,7 +10,7 @@
 | systemd（不用容器） | 小型或較舊的 VPS、不想裝 Docker | 發行檔內附完整版與相容版，自動選擇 | 保存 | 主機費用 |
 | Google Cloud Run | 沒有主機、用量少 | 映像內建完整版 | 不保存，金鑰放設定 | 用量計費，個人用量通常免費 |
 | Cloudflare Containers | 已在用 Cloudflare | 映像內建完整版 | 不保存，金鑰放設定 | Workers Paid 每月 5 美元起 |
-| 臨時證明器 `diw-server prover` | 只想在家用電腦替自己的手機產生 zkPassport 證明 | 內建 | 不需要 | 無 |
+| 臨時證明器 `diw-server prover` | 只想用家用電腦替自己的手機產生 zkPassport、zkPDF 證明或擔任 zkTLS 查驗主機 | 內建 | 不需要 | 無 |
 
 1 GB 的 VPS 用相容版也能跑中繼、zkTLS 查驗主機、OPRF、Play Integrity、網頁查驗端與 OpenID4VP 轉送信箱；只有 zkPassport 證明器與 zkPDF 需要完整版與較大的記憶體（第 7 節）。
 
@@ -265,7 +265,7 @@ CI 另外以 GraalVM native-image 建出原生執行檔：Release 的 `diw-serve
 
 ## 9. 臨時證明器下載與執行
 
-Release 附有 `diw-server prover` 可直接執行的版本，原生證明程式庫已含 zkPassport 需要的 UltraHonk：
+Release 附有 `diw-server prover` 可直接執行的版本，原生證明程式庫已含 zkPassport 與 zkPDF 需要的 UltraHonk，以及 zkTLS 需要的 TLSNotary。啟動時終端機會列出這個版本可用的項目：
 
 | 檔案 | 系統 | 需求 |
 | --- | --- | --- |
@@ -279,8 +279,9 @@ java -jar diw-server-<版本>-all.jar prover   # jar 版
 ./diw-server prover                          # 原生版（Windows 為 diw-server.exe prover）
 ```
 
-- 電腦與手機要在同一個內網（或同一個 Tailscale 網路）。程式自動選內網位址，選錯時加 `--address <IP>`；埠預設 8090，可用 `--port` 改。
+- 電腦與手機要在同一個內網（或同一個 Tailscale 網路）。程式自動選內網位址，選錯時加 `--address <IP>`；埠預設 8090，可用 `--port` 改。zkTLS 查驗時另開一個隨機的內網埠，防火牆請允許這個程式而不是只開 8090；用 Tailscale 位址時不提供 zkTLS，因為錢包只接受 10.x、172.16 到 31.x 與 192.168.x。
 - 第一次執行時 Windows 防火牆與 macOS 會詢問是否允許連入，請只允許私人網路。
 - macOS 從瀏覽器下載的原生版未經 Apple 公證，第一次執行前需 `xattr -d com.apple.quarantine diw-server`，或改用 jar 版。
 - Windows Terminal（Windows 11 預設）會直接畫出 QR Code；傳統主控台改把 QR Code 存成資料目錄中的 `pairing-code.svg` 並印出路徑，用瀏覽器開啟後掃描，程式結束時刪除。
-- 啟動後會下載約 130 MB 的 CRS 到 `DIW_DATA_DIR`（預設 `~/.diw-server`），之後沿用；證明時的記憶體高峰視護照簽章演算法而定，RSA 約 1 GB，P-521 等可到 2 GB。
+- 啟動後會下載約 130 MB 的 CRS 到 `DIW_DATA_DIR`（預設 `~/.diw-server`），之後沿用；證明時的記憶體高峰視護照簽章演算法而定，RSA 約 1 GB，P-521 等可到 2 GB。第一次產生 zkPDF 證明時再下載約 100 MB 電路檔，證明時整個程序最多約 4 GB；zkTLS 查驗約 0.5 GB。
+- zkTLS 回執以資料目錄的 `prover-signing.pem` 簽發，發行者為 `https://diw-prover.home.arpa`；刪除它下次啟動會產生新的金鑰，先前的回執仍可驗證。

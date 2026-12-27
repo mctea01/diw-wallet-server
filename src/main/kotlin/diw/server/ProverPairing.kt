@@ -1,12 +1,22 @@
 package diw.server
 
 import diw.wallet.core.util.DiwJson
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.post
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.net.InetAddress
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -28,7 +38,7 @@ import kotlin.time.Instant
  * header, and request and response bodies are AES-256-GCM sealed, so plain HTTP on the LAN shows nothing and a
  * captured call cannot be replayed. Sessions live in memory and end after [idle] without use or with the process.
  */
-class ZkPassportPairing(
+class ProverPairing(
     private val url: String,
     /** SHA-256 of the TLS certificate the wallet pins (diw-server prover); null for plain HTTP. */
     private val certificateSha256: ByteArray? = null,
@@ -76,7 +86,7 @@ class ZkPassportPairing(
     }
 
     /** Bodies of one authorized call, sealed under its session key and counter. */
-    class Seal internal constructor(private val key: SecretKeySpec, private val context: String) {
+    class Seal internal constructor(val session: String, private val key: SecretKeySpec, private val context: String) {
         /** The request body `{sealed}` opened; null when it is not sealed for this call. */
         fun open(body: JsonObject): JsonObject? {
             val sealed = (body["sealed"] as? JsonPrimitive)?.contentOrNull ?: return null
@@ -106,7 +116,7 @@ class ZkPassportPairing(
         if ((o["m"] as? JsonPrimitive)?.contentOrNull != method || (o["p"] as? JsonPrimitive)?.contentOrNull != path) return null
         session.last = n
         session.used = clock()
-        return Seal(session.key, "$id $n")
+        return Seal(id, session.key, "$id $n")
     }
 
     /** Ends the session; false for an unknown one. */
@@ -177,5 +187,60 @@ class ZkPassportPairing(
             if (bare.isEmpty() || !bare.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it in ".:" }) return null
             return runCatching { InetAddress.getByName(bare) }.getOrNull()
         }
+    }
+}
+
+/** How a call got in: a token answers in plain JSON, a paired session in sealed JSON (DESIGN 3.10). */
+internal class Caller(val seal: ProverPairing.Seal?) {
+    fun open(body: JsonObject): JsonObject? = if (seal == null) body else seal.open(body)
+    fun out(body: JsonObject): JsonObject = seal?.seal(body) ?: body
+}
+
+/**
+ * The caller holding one of [tokenHashes] or, on a private network, a session of [pairing]; null for anyone else.
+ * The connection's own peer address counts; diw-server prover's TLS front already admits private peers only.
+ */
+internal fun ApplicationCall.caller(tokenHashes: List<ByteArray>, pairing: ProverPairing?): Caller? {
+    val header = request.header("Authorization")
+    if (bearerMatches(header, tokenHashes)) return Caller(null)
+    if (pairing == null || !ProverPairing.privateAddress(request.local.remoteAddress)) return null
+    return pairing.authorize(header, request.httpMethod.value, request.path())?.let { Caller(it) }
+}
+
+/** The request body as a JSON object of at most [max] bytes, null when it is larger or malformed. */
+internal suspend fun ApplicationCall.receiveJson(max: Int): JsonObject? =
+    receiveLimited(max)?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
+
+/**
+ * Pairing and its end. The answer names what the wallet can use here ([features]); the path keeps the name it had
+ * when zkPassport was the only use, so older wallets still pair.
+ */
+fun Route.proverPairingRoutes(pairing: ProverPairing, features: () -> List<String>) {
+    post("/zkpassport/v1/pair") {
+        if (!ProverPairing.privateAddress(call.request.local.remoteAddress)) {
+            call.respondError(HttpStatusCode.Forbidden, "forbidden", "Pairing is only open to private networks")
+            return@post
+        }
+        val o = call.receiveJson(4 shl 10)
+        val nonce = ProverPairing.decode((o?.get("nonce") as? JsonPrimitive)?.contentOrNull)
+        val mac = ProverPairing.decode((o?.get("mac") as? JsonPrimitive)?.contentOrNull)
+        if (nonce == null || mac == null) {
+            call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
+            return@post
+        }
+        when (val r = pairing.pair(nonce, mac)) {
+            is ProverPairing.Paired.Ok -> call.respondJson(buildJsonObject {
+                put("session", r.session)
+                put("nonce", r.nonce)
+                putJsonArray("features") { features().forEach { add(it) } }
+            })
+            ProverPairing.Paired.Refused -> call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Wrong pairing code")
+            ProverPairing.Paired.Gone -> call.respondError(HttpStatusCode.Gone, "pairing_used", "The pairing code was used or expired; show a new one")
+        }
+    }
+    delete("/zkpassport/v1/pair") {
+        val caller = call.caller(emptyList(), pairing) ?: return@delete call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Not paired")
+        pairing.end(call.request.header("Authorization"))
+        call.respondJson(caller.out(buildJsonObject { put("state", "ended") }))
     }
 }

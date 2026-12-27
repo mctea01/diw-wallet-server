@@ -157,7 +157,7 @@ class ZkPdfHostTest {
                     }
             }
             val host = ZkPdfHost(engine, { true }, { true })
-            val id = (host.submit(body(), scope) as ZkPdfHost.Submitted.Ok).id
+            val id = (host.submit(ZkPdfRemote.parse(body()), scope) as ZkPdfHost.Submitted.Ok).id
             withTimeout(10_000) { started.await() }
             assertTrue(host.cancel(id))
             cancelled.complete(Unit)
@@ -181,13 +181,13 @@ class ZkPdfHostTest {
             var attempt = 0
             val host = ZkPdfHost(engine, { downloads[attempt++].await().also { engine.installed = it } }, { true })
             assertEquals(ZkPdfHost.COMPOSITIONS, host.compositions(scope))
-            val first = (host.submit(body(), scope) as ZkPdfHost.Submitted.Ok).id
+            val first = (host.submit(ZkPdfRemote.parse(body()), scope) as ZkPdfHost.Submitted.Ok).id
             assertEquals("queued", host.status(first)!!.state())
             downloads[0].complete(false)
             until { host.status(first)!!.state() == "failed" }
             // After a failure the files count as missing, and asking starts the next attempt.
             assertEquals(emptyList(), host.compositions(scope))
-            val second = (host.submit(body(), scope) as ZkPdfHost.Submitted.Ok).id
+            val second = (host.submit(ZkPdfRemote.parse(body()), scope) as ZkPdfHost.Submitted.Ok).id
             downloads[1].complete(true)
             until { host.status(second)!!.state() == "done" }
             assertEquals(2, attempt)
