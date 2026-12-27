@@ -53,11 +53,11 @@ class ZkPassportClientInteropTest {
         )
         val tls = ProverTls.create(url)
         val seen = mutableListOf<ZkPassportProver.Chip>()
-        val server = Server(config, zkPassportProving = proving(seen), zkPassportAvailable = true, zkPassportCertificateSha256 = tls.certificateSha256)
+        val server = Server(config, zkPassportProving = proving(seen), zkPassportAvailable = true, proverCertificateSha256 = tls.certificateSha256)
         val engine = embeddedServer(CIO, port = inner, host = "127.0.0.1") { module(server) }.start(wait = false)
         val listener = tls.serve(front, inner)
         try {
-            val link = server.zkPassportPairing!!.newLink()
+            val link = server.pairing!!.newLink()
             val client = ZkPassportPairedClient.pair(link)
             assertEquals("pairing_used", assertFailsWith<ZkPassportProver.Failure> { ZkPassportPairedClient.pair(link) }.code)
             val proved = ZkPassportRemote.prove(client, chip, job) {}
@@ -67,7 +67,7 @@ class ZkPassportClientInteropTest {
             client.end()
             assertEquals("remote_unauthorized", assertFailsWith<ZkPassportProver.Failure> { ZkPassportRemote.prove(client, chip, job) {} }.code)
             // A code naming another certificate is refused by the client before anything is sent.
-            val wrongPin = server.zkPassportPairing!!.newLink().replace(Regex("&c=[^&]+"), "&c=" + "A".repeat(43))
+            val wrongPin = server.pairing!!.newLink().replace(Regex("&c=[^&]+"), "&c=" + "A".repeat(43))
             assertEquals("remote_unreachable", assertFailsWith<ZkPassportProver.Failure> { ZkPassportPairedClient.pair(wrongPin) }.code)
         } finally {
             listener.close()

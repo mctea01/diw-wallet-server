@@ -8,9 +8,17 @@ import diw.wallet.core.zk.ZkResult
 import diw.wallet.core.zk.ZkTemplatePack
 import diw.wallet.core.zk.native.ZkNative
 import diw.wallet.core.zktls.NativeZkTlsEngine
+import diw.wallet.core.zktls.ZkTlsEngine
+import diw.wallet.core.zktls.ZkTlsKey
 import diw.wallet.core.zktls.ZkTlsPlanner
+import diw.wallet.core.zktls.ZkTlsProfile
 import diw.wallet.core.zktls.ZkTlsProfiles
+import diw.wallet.core.zktls.ZkTlsProved
+import diw.wallet.core.zktls.ZkTlsReceipts
+import diw.wallet.core.zktls.ZkTlsSeen
 import diw.wallet.core.zktls.ZkTlsSessionRequest
+import diw.wallet.core.zktls.ZkTlsTransport
+import diw.wallet.core.zktls.ZkTlsVerifierSession
 import diw.wallet.core.zktls.WebProofCredentials
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
@@ -34,6 +42,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -47,6 +56,8 @@ import org.multipaz.crypto.EcCurve
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -71,7 +82,7 @@ class ZkTlsHostTest {
 
     /** A pack holding the synthetic record page on [port], signed with the test key, as a file. */
     private suspend fun packFile(port: Int, directory: File = dir()): File {
-        val pack = ZkTemplatePack(VERSION.incrementAndGet(), Clock.System.now(), listOf(ZkTlsRecordPage.profile(port)), emptyList())
+        val pack = ZkTemplatePack(packVersion.incrementAndGet(), Clock.System.now(), listOf(ZkTlsRecordPage.profile(port)), emptyList())
         return File(directory, "pack.jwt").apply { writeText(ZkTemplatePack.sign(pack, AsymmetricKey.AnonymousExplicit(packKey, Algorithm.ES256))) }
     }
 
@@ -143,7 +154,7 @@ class ZkTlsHostTest {
     fun aPackSignedWithAnotherKeyIsNotInstalled() = runBlocking<Unit> {
         val before = ZkTlsProfiles.packVersion
         val other = Crypto.createEcPrivateKey(EcCurve.P256)
-        val pack = ZkTemplatePack(VERSION.incrementAndGet() + 1_000_000, Clock.System.now(), listOf(ZkTlsRecordPage.profile(9443)), emptyList())
+        val pack = ZkTemplatePack(packVersion.incrementAndGet() + 1_000_000, Clock.System.now(), listOf(ZkTlsRecordPage.profile(9443)), emptyList())
         val file = File(dir(), "other.jwt").apply { writeText(ZkTemplatePack.sign(pack, AsymmetricKey.AnonymousExplicit(other, Algorithm.ES256))) }
         ZkTemplates(HttpClient(Java), dir(), file, listOf(packKey.publicKey)).refresh()
         assertEquals(before, ZkTlsProfiles.packVersion)
@@ -166,9 +177,46 @@ class ZkTlsHostTest {
     fun concurrentRequestsStayWithinTheLimits() = runBlocking<Unit> {
         val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path, "zktls_max_sessions" to "5", "zktls_per_address" to "100")))
         val host = server.zkTls!!
-        val results = (1..20).map { async(Dispatchers.Default) { host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1") } }.awaitAll()
+        val results = (1..20).map { async(Dispatchers.Default) { host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1", server.jobs) } }.awaitAll()
         assertEquals(5, results.count { it is ZkTlsHost.Created.Ok })
         assertTrue(results.filterIsInstance<ZkTlsHost.Created.Refused>().all { it.status == HttpStatusCode.TooManyRequests })
+    }
+
+    /** Holders that reach a temporary prover's LAN listeners at the same time are checked one after another. */
+    @Test
+    fun lanSessionsShareTheVerificationLimit() = runBlocking<Unit> {
+        val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path)))
+        val checking = AtomicInteger()
+        val most = AtomicInteger()
+        val connected = CountDownLatch(3)
+        val engine = object : ZkTlsEngine {
+            override suspend fun prove(
+                session: ZkTlsSessionRequest.Verified, profile: ZkTlsProfile, request: ByteArray, extraRoots: List<ByteArray>, binding: JsonObject?, step: (String) -> Unit,
+            ): ZkResult<ZkTlsProved> = error("not a holder")
+
+            override suspend fun open(lan: Boolean, relayUrls: List<String>) = object : ZkTlsVerifierSession {
+                private val key = ZkTlsKey()
+                override val transports = listOf(ZkTlsTransport.Lan("127.0.0.1", 9000))
+                override val publicKey = key.publicKey
+                override fun close() = Unit
+                override suspend fun verify(
+                    jws: String, request: ZkTlsSessionRequest, profile: ZkTlsProfile, extraRoots: List<ByteArray>, receipts: ZkTlsReceipts?, waiting: (String) -> Unit,
+                ): ZkResult<ZkTlsSeen> = withContext(Dispatchers.IO) {
+                    connected.countDown()
+                    connected.await()
+                    waiting("connected")
+                    most.accumulateAndGet(checking.incrementAndGet(), ::maxOf)
+                    delay(100)
+                    checking.decrementAndGet()
+                    ZkResult.Failed("ended", true)
+                }
+            }
+        }
+        val host = ZkTlsHost("https://diw.example.org", server.signing!!, ZkTlsLimits(), { emptyList() }, { true }, engine)
+        val sessions = (1..3).map { assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "wallet-$it", server.jobs)).session }
+        withTimeout(10_000) { while (sessions.any { it.status != "failed" }) delay(20) }
+        assertEquals(1, most.get())
+        assertTrue(sessions.all { it.reason == "ended" })
     }
 
     @Test
@@ -176,7 +224,7 @@ class ZkTlsHostTest {
         val server = server(config(extra = mapOf("zktls_templates_file" to packFile(8443).path)))
         application { module(server) }
         val host = server.zkTls!!
-        val created = assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1"))
+        val created = assertIs<ZkTlsHost.Created.Ok>(host.create(ZkTlsRecordPage.PROFILE_ID, listOf("name"), "x", "203.0.113.1", server.jobs))
         val ws = createClient { install(WebSockets) }
         runCatching { ws.webSocket("/zktls/sessions/${created.session.id}/ws") { close() } }
         val status = withTimeout(30_000) {
@@ -271,9 +319,7 @@ class ZkTlsHostTest {
             }
         }
     }
-
-    companion object {
-        /** Template pack versions only grow across the tests of one JVM (the installed pack is shared). */
-        private val VERSION = AtomicLong(Clock.System.now().epochSeconds)
-    }
 }
+
+/** Template pack versions only grow across the tests of one JVM (the installed pack is shared). */
+internal val packVersion = AtomicLong(Clock.System.now().epochSeconds)

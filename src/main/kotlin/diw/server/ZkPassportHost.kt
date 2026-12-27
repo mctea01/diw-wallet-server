@@ -7,9 +7,6 @@ import diw.wallet.core.zkpassport.ZkPassportProver
 import diw.wallet.core.zkpassport.ZkPassportPlayIntegrity
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.header
-import io.ktor.server.request.httpMethod
-import io.ktor.server.request.path
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -289,25 +286,15 @@ class ZkPassportHost(
     }
 }
 
-// Pairing checks the connection's own peer address; diw-server prover's TLS front already admits private peers only.
-/** How a call got in: a token answers in plain JSON, a paired session in sealed JSON (DESIGN 3.10). */
-private class Caller(val seal: ZkPassportPairing.Seal?) {
-    fun open(body: JsonObject): JsonObject? = if (seal == null) body else seal.open(body)
-    fun out(body: JsonObject): JsonObject = seal?.seal(body) ?: body
-}
-
 fun Route.zkPassportRoutes(
-    host: ZkPassportHost, tokenHashes: List<ByteArray>, pairing: ZkPassportPairing?, scope: CoroutineScope,
+    host: ZkPassportHost, tokenHashes: List<ByteArray>, pairing: ProverPairing?, scope: CoroutineScope,
     /** Other members that take a job while this prover is full. */
     forwarder: FederationForwarder? = null,
 ) {
     suspend fun ApplicationCall.caller(): Caller? {
-        val header = request.header("Authorization")
         // A federation member's signed request, checked before the route (DESIGN 4.2), is the owner's.
-        if (attributes.contains(FederatedCaller) || bearerMatches(header, tokenHashes)) return Caller(null)
-        if (pairing != null && ZkPassportPairing.privateAddress(request.local.remoteAddress)) {
-            pairing.authorize(header, request.httpMethod.value, request.path())?.let { return Caller(it) }
-        }
+        if (attributes.contains(FederatedCaller)) return Caller(null)
+        caller(tokenHashes, pairing)?.let { return it }
         respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 zkPassport 證明器需要存取權杖或配對")
         return null
     }
@@ -317,40 +304,11 @@ fun Route.zkPassportRoutes(
         return true
     }
     fun json(text: String?): JsonObject? = text?.let { runCatching { DiwJson.parseToJsonElement(it) as JsonObject }.getOrNull() }
-    suspend fun ApplicationCall.text(): String? = receiveLimited(ZkPassportHost.MAX_BODY)
 
-    if (pairing != null) {
-        post("/zkpassport/v1/pair") {
-            if (!ZkPassportPairing.privateAddress(call.request.local.remoteAddress)) {
-                call.respondError(HttpStatusCode.Forbidden, "forbidden", "Pairing is only open to private networks")
-                return@post
-            }
-            val o = json(call.text())
-            val nonce = ZkPassportPairing.decode((o?.get("nonce") as? JsonPrimitive)?.contentOrNull)
-            val mac = ZkPassportPairing.decode((o?.get("mac") as? JsonPrimitive)?.contentOrNull)
-            if (nonce == null || mac == null) {
-                call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
-                return@post
-            }
-            when (val r = pairing.pair(nonce, mac)) {
-                is ZkPassportPairing.Paired.Ok -> call.respondJson(buildJsonObject {
-                    put("session", r.session)
-                    put("nonce", r.nonce)
-                })
-                ZkPassportPairing.Paired.Refused -> call.respondError(HttpStatusCode.Unauthorized, "unauthorized", "Wrong pairing code")
-                ZkPassportPairing.Paired.Gone -> call.respondError(HttpStatusCode.Gone, "pairing_used", "The pairing code was used or expired; show a new one")
-            }
-        }
-        delete("/zkpassport/v1/pair") {
-            val caller = call.caller() ?: return@delete
-            pairing.end(call.request.header("Authorization"))
-            call.respondJson(caller.out(buildJsonObject { put("state", "ended") }))
-        }
-    }
     post("/zkpassport/v1/jobs") {
         val caller = call.caller() ?: return@post
         if (call.unavailable()) return@post
-        val text = call.text()
+        val text = call.receiveLimited(ZkPassportHost.MAX_BODY)
         val o = json(text)?.let(caller::open)
         if (o == null) {
             call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")

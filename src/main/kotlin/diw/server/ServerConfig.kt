@@ -126,7 +126,8 @@ data class ServerConfig(
     val zkPassportTokenHashes: List<ByteArray> = emptyList(),
     /** Jobs that may wait behind the one being proved. */
     val zkPassportQueue: Int = 2,
-    val zkPassportPairing: Boolean = false,
+    /** Set by diw-server prover: wallets pair by QR code instead of holding a token (DESIGN 3.10). */
+    val pairing: Boolean = false,
     /** Ethereum nodes for zkPassport's registries (mainnet, Sepolia); null uses the wallet core's public ones. */
     val zkPassportRpc: String? = null,
     val zkPassportSepoliaRpc: String? = null,
@@ -383,7 +384,7 @@ data class ServerConfig(
             (features - FEATURES).firstOrNull()?.let { throw IllegalArgumentException("Unknown feature: $it") }
             val listenHost = str("listen_host") ?: "127.0.0.1"
             val tokenHashes = hashes("zktls_token_sha256")
-            require(FEATURE_ZKTLS !in features || tokenHashes.isNotEmpty()) {
+            require(FEATURE_ZKTLS !in features || tokenHashes.isNotEmpty() || pairing) {
                 "The zktls feature needs zktls_token_sha256 (diw-server hash-token prints it)"
             }
             // The wallet sends one token to its server, so the zkTLS tokens are the default.
@@ -460,7 +461,7 @@ data class ServerConfig(
             // The wallet keeps one address and token for both provers, so the zkPassport tokens stand in; never zkTLS's.
             val zkPdfTokens = hashes("zkpdf_token_sha256").ifEmpty { zkPassportTokens }
             if (FEATURE_ZKPDF in features) {
-                require(zkPdfTokens.isNotEmpty()) {
+                require(zkPdfTokens.isNotEmpty() || pairing) {
                     "The zkpdf feature needs zkpdf_token_sha256 or zkpassport_token_sha256 (diw-server hash-token prints it)"
                 }
                 require(zkPdfTokens.none { t -> tokenHashes.any { it.contentEquals(t) } }) {
@@ -609,7 +610,7 @@ data class ServerConfig(
                 ),
                 zkPassportTokenHashes = zkPassportTokens,
                 zkPassportQueue = int("zkpassport_queue", 2, 0..16),
-                zkPassportPairing = pairing,
+                pairing = pairing,
                 zkPassportRpc = str("zkpassport_rpc")?.let { httpsUrl("zkpassport_rpc", it) },
                 zkPassportSepoliaRpc = str("zkpassport_sepolia_rpc")?.let { httpsUrl("zkpassport_sepolia_rpc", it) },
                 zkPdfTokenHashes = zkPdfTokens,

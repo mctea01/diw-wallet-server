@@ -34,6 +34,7 @@ import diw.wallet.core.zk.native.BundledZkComponent
 import diw.wallet.core.zk.native.bindings.ultrahonkVerify
 import diw.wallet.core.zk.native.bindings.zkpassportLegacyBackend
 import diw.wallet.core.zkpassport.ZkPassportPlatformApp
+import diw.wallet.core.zktls.NativeZkTlsEngine
 import diw.wallet.core.zktls.ZkTlsTransport
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -69,6 +70,7 @@ import org.multipaz.storage.ephemeral.EphemeralStorage
 import kotlinx.serialization.json.putJsonArray
 import org.slf4j.LoggerFactory
 import java.io.File
+import java.net.URI
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
@@ -76,6 +78,12 @@ private val log = LoggerFactory.getLogger("diw.server")
 
 /** Version from the jar manifest; "dev" when run from the build directory. */
 val serverVersion: String = ServerConfig::class.java.`package`?.implementationVersion ?: "dev"
+
+/**
+ * The issuer named in a temporary prover's zkTLS receipts (DESIGN 3.10): a name of the home network (RFC 8375) that
+ * resolves nowhere, so a receipt shown to others does not carry the computer's private address.
+ */
+internal const val PROVER_ISSUER = "https://diw-prover.home.arpa"
 
 /** Features whose work runs in the native library. */
 private val NATIVE_FEATURES = setOf(ServerConfig.FEATURE_ZKTLS, ServerConfig.FEATURE_OPRF, ServerConfig.FEATURE_ZKPASSPORT, ServerConfig.FEATURE_ZKPDF, ServerConfig.FEATURE_PLAY_INTEGRITY)
@@ -130,7 +138,7 @@ class Server(
     /** Replaces the native check of one UltraHonk proof for other members (tests without the native library). */
     private val proofVerifier: (suspend (ZkBrowserProof) -> Boolean?)? = null,
     /** SHA-256 of the TLS certificate diw-server prover serves, carried in its pairing codes for the wallet to pin. */
-    zkPassportCertificateSha256: ByteArray? = null,
+    proverCertificateSha256: ByteArray? = null,
 ) {
     private val http by lazy { HttpClient(Java) }
     private val didTrust: DidTrust by lazy { didTrust ?: DidTrust(listOf(TwdiwTrustList(http))) }
@@ -179,9 +187,12 @@ class Server(
 
     private val verifierZkEnabled: Boolean get() = ServerConfig.FEATURE_VERIFIER in config.features && config.verifierZk
 
+    /** Who zkTLS receipts name as their issuer: a temporary prover's own address is a private one that others could not use. */
+    private val issuer = if (config.pairing) PROVER_ISSUER else config.publicUrl
+
     /** The key that signs zkTLS requests and receipts; only the zktls feature needs it. */
     val signing: SigningIdentity? = if (ServerConfig.FEATURE_ZKTLS !in config.features) null else runBlocking {
-        SigningIdentity.load(config.signingKeyFile ?: File(config.dataDir, "signing.pem"), config.publicUrl, config.signingGenerate, config.signingKeyPem)
+        SigningIdentity.load(config.signingKeyFile ?: File(config.dataDir, "signing.pem"), issuer, config.signingGenerate, config.signingKeyPem)
     }
 
     /** zkTLS pages and zkPDF templates of the signed pack, for zktls and for the web verifier's zkPDF checks. */
@@ -191,7 +202,10 @@ class Server(
     private val tlsn = zkTlsAvailable ?: (ZkBackend.TLSN in native)
 
     val zkTls: ZkTlsHost? = signing?.let { id ->
-        ZkTlsHost(config.publicUrl, id, config.zkTls, { BuiltInAnchors.all.map { it.certificate.encoded.toByteArray() }.distinct() + zkTlsRoots + extraRoots }) { tlsn }
+        ZkTlsHost(
+            issuer, id, config.zkTls, { BuiltInAnchors.all.map { it.certificate.encoded.toByteArray() }.distinct() + zkTlsRoots + extraRoots }, { tlsn },
+            lan = if (config.pairing) NativeZkTlsEngine(http, { listOf(URI(config.publicUrl).host) }) else null,
+        )
     }
 
     /** Mobile citizen certificate signing with this server's SP account (the SP key never leaves the server). */
@@ -242,7 +256,7 @@ class Server(
 
     /** This server's own `/info` block of a forwardable [feature]; null without one. */
     suspend fun localInfo(feature: String): JsonObject? = when (feature) {
-        ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", zkPassportPairing != null) } }
+        ServerConfig.FEATURE_ZKPASSPORT -> zkPassport?.let { buildJsonObject { put("available", it.isAvailable); put("pairing", pairing != null) } }
         else -> localFeatures[feature]?.info()
     }
 
@@ -389,13 +403,21 @@ class Server(
     )
 
     /** One-time QR pairing for wallets on a private network (DESIGN 3.10). */
-    val zkPassportPairing: ZkPassportPairing? = if (zkPassport != null && config.zkPassportPairing) ZkPassportPairing(config.publicUrl, zkPassportCertificateSha256) else null
+    val pairing: ProverPairing? = if (config.pairing) ProverPairing(config.publicUrl, proverCertificateSha256) else null
+
+    /** What a wallet paired with this temporary prover can use, for the pairing's answer and the console. */
+    val pairedFeatures: List<String> get() = listOfNotNull(
+        ServerConfig.FEATURE_ZKPASSPORT.takeIf { zkPassport?.isAvailable == true },
+        ServerConfig.FEATURE_ZKPDF.takeIf { zkPdf?.isAvailable == true },
+        ServerConfig.FEATURE_ZKTLS.takeIf { zkTls != null && tlsn },
+    )
 
     /**
      * Whether every enabled feature can run: zktls needs TLSNotary, oprf the OPRF, zkpassport and zkpdf UltraHonk and
-     * play-integrity the key hash from the native library.
+     * play-integrity the key hash from the native library. A temporary prover offers what its library has, so one is enough.
      */
-    val healthy: Boolean get() = (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (!provesHere || ultraHonk) &&
+    val healthy: Boolean get() = if (config.pairing) pairedFeatures.isNotEmpty() else
+        (zkTls == null || tlsn) && (oprf == null || oprf.publicKey != null) && (!provesHere || ultraHonk) &&
         (integrity == null || integrity.keyHash != null)
 
     private val verifierIdentity: TwdiwVerifier.Identity? = if (ServerConfig.FEATURE_VERIFIER !in config.features) null else runBlocking {
@@ -521,7 +543,8 @@ class Server(
         }
         zkPdf?.let { host ->
             if (!host.isAvailable) log.warn("The zkpdf feature is set but the native library has no UltraHonk prover")
-            host.start(scope)
+            // A temporary prover downloads the circuits (about 100 MB) once a wallet asks for a zkPDF proof.
+            host.start(scope, installNow = !config.pairing)
         }
         if (bondsAge == null || !config.bondsAgeVerify || nativeAgeVerifier != null) return
         if (ZkBackend.OPENAC_SPARTAN2 !in native) {
@@ -605,7 +628,7 @@ fun Application.module(server: Server) {
                     put("zkpassport", buildJsonObject {
                         block["available"]?.let { put("available", it) }
                         // Pairing is this server's own (diw-server prover); it is never forwarded.
-                        put("pairing", server.zkPassportPairing != null)
+                        put("pairing", server.pairing != null)
                     })
                 }
                 // Whether this server can prove zkPDF pages for its owner's wallet (DESIGN 3.13).
@@ -646,13 +669,14 @@ fun Application.module(server: Server) {
         server.relay?.let { relayRoutes(it) }
         server.bondsAge?.let { bondsAgeRoutes(it, server.config.bondsAge, server.forwarder) }
         server.verifier?.let { verifierRoutes(it, server.standardVerifier, server.config.verifierAccessToken, server.verifierZk, server.zkPassportWeb, server.proofForwarding) { server.webAge } }
-        server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes) }
+        server.zkTls?.let { zkTlsRoutes(it, server.config.zkTlsTokenHashes, server.pairing, server.jobs) }
         server.twFido?.let { twFidoRoutes(it, server.config.twFidoTokenHashes) }
         server.federation?.let { federationRoutes(it) }
         forwardableRoutes(server)
         server.oid4vp?.let { oid4vpMailboxRoutes(it, server.config.oid4vpTokenHashes) }
-        server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.zkPassportPairing, server.jobs, server.forwarder) }
-        server.zkPdf?.let { zkPdfRoutes(it, server.config.zkPdfTokenHashes, server.jobs) }
+        server.pairing?.let { pairing -> proverPairingRoutes(pairing) { server.pairedFeatures } }
+        server.zkPassport?.let { zkPassportRoutes(it, server.config.zkPassportTokenHashes, server.pairing, server.jobs, server.forwarder) }
+        server.zkPdf?.let { zkPdfRoutes(it, server.config.zkPdfTokenHashes, server.pairing, server.jobs) }
     }
 }
 
@@ -695,8 +719,8 @@ private fun loadConfig(): ServerConfig = try {
  *   signs, revoked when a reason (unspecified, compromised, superseded) is given;
  * - `federation-delegate <trust mark type> <issuer entity id> [days]` prints this server's delegation to an issuer of
  *   a Trust Mark this server owns;
- * - `prover` runs a temporary zkPassport prover for wallets on this network, paired by a one-time QR code
- *   (DESIGN 3.10, ProverCommand.kt).
+ * - `prover` runs a temporary zkPassport, zkPDF and zkTLS prover for wallets on this network, paired by a one-time
+ *   QR code (DESIGN 3.10, ProverCommand.kt).
  */
 private fun command(args: Array<String>): Boolean {
     when (args.firstOrNull()) {

@@ -1,12 +1,12 @@
 package diw.server
 
+import diw.wallet.core.util.DiwJson
 import diw.wallet.core.zk.ZkPdfEngine
 import diw.wallet.core.zk.ZkPdfRemote
 import diw.wallet.core.zk.ZkPdfStatement
 import diw.wallet.core.zk.ZkResult
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.request.header
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -94,9 +94,9 @@ class ZkPdfHost(
     }
 
     /** Starts proving [body] (an encoded [ZkPdfRemote.Request]) in [scope]. */
-    fun submit(body: ByteArray, scope: CoroutineScope): Submitted {
+    fun submit(body: JsonObject, scope: CoroutineScope): Submitted {
         val request = try {
-            ZkPdfRemote.parseRequest(ZkPdfRemote.parse(body))
+            ZkPdfRemote.parseRequest(body)
         } catch (_: IllegalArgumentException) {
             return Submitted.Invalid
         }
@@ -182,9 +182,9 @@ class ZkPdfHost(
         jobs.values.forEach { e -> if (e.finished == null && now - e.created > MAX_RUN) e.worker?.cancel() }
     }
 
-    /** Installs the circuit files at start and prunes periodically. */
-    fun start(scope: CoroutineScope) {
-        if (isAvailable) installing(scope)
+    /** Prunes periodically and, with [installNow], installs the circuit files; else the first wallet that asks starts that. */
+    fun start(scope: CoroutineScope, installNow: Boolean = true) {
+        if (installNow && isAvailable) installing(scope)
         scope.launch {
             while (isActive) {
                 delay(30.seconds)
@@ -201,37 +201,39 @@ class ZkPdfHost(
     }
 }
 
-fun Route.zkPdfRoutes(host: ZkPdfHost, tokenHashes: List<ByteArray>, scope: CoroutineScope) {
-    suspend fun ApplicationCall.refused(): Boolean {
-        if (bearerMatches(request.header("Authorization"), tokenHashes)) return false
-        respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 zkPDF 證明器需要存取權杖")
-        return true
+fun Route.zkPdfRoutes(host: ZkPdfHost, tokenHashes: List<ByteArray>, pairing: ProverPairing?, scope: CoroutineScope) {
+    suspend fun ApplicationCall.caller(): Caller? {
+        caller(tokenHashes, pairing)?.let { return it }
+        respondError(HttpStatusCode.Unauthorized, "unauthorized", "這台服務端的 zkPDF 證明器需要存取權杖或配對")
+        return null
     }
     get("/v1/health") {
-        if (call.refused()) return@get
-        call.respondJson(buildJsonObject { putJsonArray("compositions") { host.compositions(scope).forEach { add(JsonPrimitive(it)) } } })
+        val caller = call.caller() ?: return@get
+        call.respondJson(caller.out(buildJsonObject { putJsonArray("compositions") { host.compositions(scope).forEach { add(JsonPrimitive(it)) } } }))
     }
     post("/v1/zkpdf/jobs") {
-        if (call.refused()) return@post
+        val caller = call.caller() ?: return@post
         if (!host.isAvailable) return@post call.respondError(HttpStatusCode.ServiceUnavailable, "unavailable", "The native library has no UltraHonk prover")
         // Before the body: a request may be megabytes.
         if (host.busy) return@post call.respondError(HttpStatusCode.TooManyRequests, "busy", "Another proof is running")
-        val body = call.receiveLimitedBytes(ZkPdfRemote.MAX_BYTES)
+        // A sealed body is the request in base64 once more.
+        val bytes = call.receiveLimitedBytes(if (caller.seal == null) ZkPdfRemote.MAX_BYTES else ZkPdfRemote.MAX_BYTES / 2 * 3)
             ?: return@post call.respondError(HttpStatusCode.PayloadTooLarge, "too_large", "Request too large")
-        when (val r = host.submit(body, scope)) {
-            is ZkPdfHost.Submitted.Ok -> call.respondJson(buildJsonObject { put("id", r.id) }, HttpStatusCode.Accepted)
+        val body = runCatching { DiwJson.parseToJsonElement(bytes.decodeToString()) as JsonObject }.getOrNull()?.let(caller::open)
+        when (val r = body?.let { host.submit(it, scope) } ?: ZkPdfHost.Submitted.Invalid) {
+            is ZkPdfHost.Submitted.Ok -> call.respondJson(caller.out(buildJsonObject { put("id", r.id) }), HttpStatusCode.Accepted)
             ZkPdfHost.Submitted.Invalid -> call.respondError(HttpStatusCode.BadRequest, "invalid_request", "Malformed request")
             ZkPdfHost.Submitted.Busy -> call.respondError(HttpStatusCode.TooManyRequests, "busy", "Another proof is running")
         }
     }
     get("/v1/zkpdf/jobs/{id}") {
-        if (call.refused()) return@get
+        val caller = call.caller() ?: return@get
         val state = host.status(call.parameters["id"].orEmpty())
-        if (state == null) call.respondError(HttpStatusCode.NotFound, "unknown_job", "No such job") else call.respondJson(state)
+        if (state == null) call.respondError(HttpStatusCode.NotFound, "unknown_job", "No such job") else call.respondJson(caller.out(state))
     }
     delete("/v1/zkpdf/jobs/{id}") {
-        if (call.refused()) return@delete
-        if (host.cancel(call.parameters["id"].orEmpty())) call.respondJson(buildJsonObject { put("state", "cancelled") })
+        val caller = call.caller() ?: return@delete
+        if (host.cancel(call.parameters["id"].orEmpty())) call.respondJson(caller.out(buildJsonObject { put("state", "cancelled") }))
         else call.respondError(HttpStatusCode.NotFound, "unknown_job", "No such job")
     }
 }

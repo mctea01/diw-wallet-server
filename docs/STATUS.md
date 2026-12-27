@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-27（文件重新整理：信任聯盟獨立成 [federation.md](federation.md)，本頁只留目前狀態）。
+最後更新：2026-12-27（臨時證明器也支援 zkPDF 與 zkTLS）。
 
 性質：現行。這一頁是服務端狀態的唯一來源：做到哪裡、還缺什麼、哪些等實機驗收。其他文件不記錄進度；變更經過看 git 紀錄。錢包的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
@@ -32,7 +32,7 @@
 | 自己的 zkPassport 證明器 | `zkpassport` | 可用 | `ZkPassportHostTest`、`ZkPassportClientInteropTest` | 尚未以真實護照驗收；1 GB 主機可能不夠 |
 | 自己的 zkPDF 證明器 | `zkpdf` | 可用 | `ZkPdfHostTest`（模擬引擎） | 開發機以樣本文件實測通過（4 CPU：手機版電路 53 秒、桌面版 75 秒，記憶體峰值約 4 GB），尚未以手機驗收 |
 | OpenID4VP 轉送信箱 | `oid4vp` | 可用 | `Oid4vpMailboxTest` | 尚未以兩台手機驗收 |
-| 臨時證明器 | `diw-server prover` | 可用 | `ZkPassportPairingTest` | 尚未在真正的 Windows、macOS 與 Linux ARM64 上執行 |
+| 臨時證明器（zkPassport、zkPDF、zkTLS） | `diw-server prover` | 可用 | `ProverPairingTest`、`PairedProverTest`、`ZkPassportClientInteropTest` | 尚未在真正的 Windows、macOS 與 Linux ARM64 上執行；zkPDF 與 zkTLS 尚未以手機驗收；`prover.yml` 加入 `tlsn` 之前發佈的下載版沒有 zkTLS |
 | 健康檢查與版本資訊 | 固定 | 可用 | `ServerTest`、`ConfigTest` | |
 | 舊版設定檔升級 | `diw-server config-upgrade` | 可用 | `ConfigUpgradeTest` | 沒有在實際主機上升級過 |
 | Linux 相容版原生程式庫 | 自動選擇 | 可用 | `ServerTest`、`ZkTlsHostTest` | 在 Debian 10 至 12 與 Ubuntu 22.04 容器實測；沒有在不支援 x86-64-v2 的實體 CPU 上驗證 |
@@ -72,6 +72,7 @@
 - 信任聯盟：錢包加入服務端時一併信任聯盟、`/verify` 經聯盟顯示為可信、更換 Trust Anchor 金鑰時的彈窗、選用功能。
 - 自己的 zkPassport 證明器與臨時證明器：實體護照與手機，含 FaceMatch 的真實金鑰證明憑證鏈。
 - 自己的 zkPDF 證明器：手機以「送到自架主機產生」取得證明。
+- 臨時證明器：手機配對後產生 zkPDF 證明與 zkTLS 查驗，含防火牆允許隨機的內網埠。
 - 轉送信箱：兩台手機完成線上查驗。
 - 行動自然人憑證：真實的內政部 SP 帳號。
 

@@ -31,7 +31,7 @@
 - Kotlin、Ktor（CIO 引擎）、JVM 21，版本與錢包一致，記在 `gradle/libs.versions.toml`。用 CIO 而不用 Netty，因為 Ktor 在 GraalVM native image 只支援 CIO，兩種執行方式才能共用同一份程式。
 - 不用 Rust 重寫：zkTLS 查驗、描述檔檢查與回執簽發都在錢包的 `core`（`ZkTlsVerification`、`ZkTlsCheck`、`WebProofCredentials`）。重寫一份會讓兩邊的協定逐漸分歧。
 - `core` 的引用方式：錢包 repo 以 git submodule 釘選在指定 commit，用 Gradle composite build 建置。升級時改 submodule 指標，CI 驗證通過才發佈。
-- 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5`）。VPS 不編譯 Rust。
+- 原生程式庫：在 CI 以錢包的 `native/build.sh` 建置。映像與發行檔是 linux-x86_64，功能為 `openac,tlsn,oprf,zkpdf,bb5`；臨時證明器的下載另建各系統的版本（`zkpdf,bb5,tlsn`）。VPS 不編譯 Rust。
 - 原生程式庫只在需要它的功能（`zktls`、`oprf`、`zkpassport`、`zkpdf`、`play-integrity`、`bonds_age_verify`、`verifier_zk`）啟用時載入，其餘功能與程式庫無關，所以任何 CPU 與 glibc 都能啟動服務。Linux 的發行檔另附相容版（`linux-x86_64-compat`）：不含 Barretenberg，以 Zig 對 glibc 2.28 連結、基準指令集、不需 C++ 執行環境。錢包 `core` 的 `ZkNative` 依 `/proc/cpuinfo` 與能否開啟決定用哪一版（完整版的 Barretenberg 是 x86-64-v2，不支援的 CPU 不開啟，避免非法指令結束程序）；CPU 具備全部 x86-64-v3 指令時優先用加速版 `linux-x86_64-v3`。`native_library` 可指定另外建置的程式庫；`diw-server native-check` 印出結果與原因。
 - 建置需要 Android SDK：錢包的 `core` 是含 Android 目標的 Kotlin Multiplatform 函式庫，composite build 會一併設定。只在 CI 與開發機需要，執行環境不需要。
 - 容器映像只放建好的發行檔（`./gradlew installDist`），不在映像內編譯。
@@ -250,19 +250,24 @@ API 與 Bonds 查驗網站及錢包的測試伺服器相同，錢包的年齡查
 
 2026-11-12 使用者提出：多數人不會設定服務端，只是在家用電腦臨時開一個證明器、在內網直接使用，也不一定會設定權杖。所以有 `diw-server prover`，以 QR Code 承載一次性的配對碼，不需要設定檔與權杖。
 
-- 啟動：`diw-server prover [--port 8090] [--address <內網 IP>]`。不讀 `server.conf`，只開 `zkpassport`；位址自動選內網 IPv4（優先 192.168.x、10.x，略過 docker 等虛擬網卡）。`DIW_DATA_DIR`（預設 `~/.diw-server`）保存 CRS，`DIW_ZKPASSPORT_RPC`、`DIW_ZKPASSPORT_SEPOLIA_RPC`、`DIW_ZKPASSPORT_QUEUE` 照常適用。終端機印出 QR Code 與連結（不寫入 log），按 Enter 產生新的，Ctrl+C 結束時所有工作階段與工作一併消失。配對只能透過這個指令；一般部署仍用權杖（3.9）。
+- 啟動：`diw-server prover [--port 8090] [--address <內網 IP>]`。不讀 `server.conf`；開 `zkpassport`、`zkpdf` 與 `zktls` 三種功能，實際提供的是這個版本原生程式庫有的，啟動時在終端機列出，缺少的另外寫明；位址自動選內網 IPv4（優先 192.168.x、10.x，略過 docker 等虛擬網卡）。`DIW_DATA_DIR`（預設 `~/.diw-server`）保存 CRS、zkPDF 電路、版型包與簽回執的金鑰，`DIW_ZKPASSPORT_RPC`、`DIW_ZKPASSPORT_SEPOLIA_RPC`、`DIW_ZKPASSPORT_QUEUE`、`DIW_ZKTLS_TEMPLATES_FILE`、`DIW_ZKTLS_TEMPLATE_KEYS_FILE`、`DIW_ZKTLS_EXTRA_ROOTS_FILE` 照常適用。終端機印出 QR Code 與連結（不寫入 log），按 Enter 產生新的，Ctrl+C 結束時所有工作階段與工作一併消失。配對只能透過這個指令；一般部署仍用權杖（3.9）。
 - TLS：Android 正式版的網路安全設定不允許對內網位址使用明文 HTTP，所以證明器以 TLS 對外。每次啟動產生新的 P-256 金鑰與自簽憑證（只在記憶體），配對碼帶憑證的 SHA-256，錢包只接受這張憑證（釘選，不看主機名稱與 CA）。TLS 前端聽所有介面，只接受私有位址的連線再轉給只聽 loopback 的服務，同時最多 16 條連線。
 - 私有位址：loopback、RFC 1918、連結本地、IPv6 ULA（fc00::/7）與 100.64.0.0/10（Tailscale 等），以連線本身的位址判斷。路由器即使把埠轉發出去，網際網路上的連線也一律關閉。
 - 配對碼：`diw-prover://v1?u=<https 網址>&p=<32 bytes base64url>&c=<憑證 SHA-256 base64url>`，10 分鐘內有效，用過一次即失效，新的配對碼會取代未用的舊碼。配對秘密不會在網路上傳送：
   1. 錢包 `POST /zkpassport/v1/pair` `{nonce, mac}`，`nonce` 為 16 bytes，`mac = HMAC-SHA256(p, "diw-prover pair v1" || nonce)`。
-  2. 服務端核對後回 `{session, nonce: 服務端 nonce}`，配對碼作廢；雙方各自算出 `K = HMAC-SHA256(p, "diw-prover session v1" || 錢包 nonce || 服務端 nonce)`。配對碼錯誤回 401，已用過或過期回 410。
+  2. 服務端核對後回 `{session, nonce: 服務端 nonce, features}`，配對碼作廢；`features` 是這台實際可用的 `zkpassport`、`zkpdf`、`zktls`，錢包據此顯示選項（路徑沿用只有 zkPassport 時的名稱，舊版錢包照常可配對）；雙方各自算出 `K = HMAC-SHA256(p, "diw-prover session v1" || 錢包 nonce || 服務端 nonce)`。配對碼錯誤回 401，已用過或過期回 410。
 - 之後每個請求：`Authorization: DIW-Session <session>.<seal>`，`seal` 是以 K 做 AES-256-GCM 封裝的 `{n, m, p}`（遞增計數、方法、路徑，AAD `"diw-prover auth v1 <session>"`）；計數必須大於上一個，方法與路徑必須相符，所以截到的請求無法重送或改用到別的路徑。請求與回應本文為 `{sealed}`，AAD 分別為 `"<session> <n> request"` 與 `"<session> <n> response"`。TLS 之外再封裝一層，配對與工作都不依賴 TLS 才安全。
 - 工作階段只在記憶體，閒置 30 分鐘或程序結束即消失；`DELETE /zkpassport/v1/pair` 由錢包主動結束。工作與 3.9 共用同一個佇列與結果規則（讀一次即刪）。
+- zkPDF（2026-12-27 使用者決定三種都支援）：端點與規則同 3.13，配對的工作階段代替權杖。電路檔（約 100 MB，CRS 之外）在錢包第一次詢問時才下載，不用 zkPDF 的人不必下載；工作會等下載完成。
+- zkTLS（同日）：端點同 3.2 的 `/zktls/sessions`，建立與輪詢都用封裝的呼叫，每個工作階段只看得到自己建立的查驗，新的查驗取代同一支手機還沒連入的那個，最多同時 4 個。證明一次只查驗一個（`zktls_concurrent`），另一支手機這時連入會先排隊，約 30 秒內沒輪到就由手機端提示重試。
+  - 連線：錢包不接受憑證不是公開 CA 簽發的 `wss`，所以每次查驗另開一個內網 TCP 埠（隨機），請求帶 `lan` 傳輸，與兩支手機直連相同；內容由 Noise 加密，金鑰在簽章請求裡。錢包只接受 RFC 1918 的 IPv4，用 Tailscale 或 IPv6 位址啟動時不提供 zkTLS。
+  - 簽章身分：請求與回執以資料目錄的 `prover-signing.pem` 簽署（第一次啟動時產生並沿用），發行者固定為 `https://diw-prover.home.arpa`（RFC 8375 的家用網路名稱，不會解析），回執出示給他人時才不會帶出內網位址。這把金鑰沒有人背書，錢包照未知根憑證評定信任等級。
+- `/healthz` 在這個指令下只要有一種功能可用就回 200。
 - 錢包端：掃描配對碼後把證明器當成臨時的證明位置，只保留工作階段，不存配對碼；同意畫面標示資料會送到哪個位址。工作階段失效時請使用者重新掃描。
-- 發佈（`.github/workflows/prover.yml`）：原生證明程式庫只開 `zkpdf,bb5`（UltraHonk 與舊版電路用的 Barretenberg 5），Linux x86_64、Linux ARM64、Windows x86_64（在 Linux 以 llvm-mingw 交叉建置）與 macOS Apple silicon 各建一份。
+- 發佈（`.github/workflows/prover.yml`）：原生證明程式庫開 `zkpdf,bb5,tlsn`（UltraHonk、舊版電路用的 Barretenberg 5 與 TLSNotary），Linux x86_64、Linux ARM64、Windows x86_64（在 Linux 以 llvm-mingw 交叉建置）與 macOS Apple silicon 各建一份。
   - jar：`diw-server-<版本>-all.jar`（`./gradlew uberJar`），四個平台的程式庫都在裡面，執行時依系統解開到資料目錄；需要 Java 21 以上，任何系統 `java -jar diw-server-<版本>-all.jar prover`。依賴的服務檔（`META-INF/services`）合併後才放入，Ktor 引擎與 log 才不會遺失。
   - 原生執行檔：`diw-server-<版本>-<平台>.tar.gz`（Windows 為 `.zip`），GraalVM 25 在各系統各自建置，只含該平台的程式庫；跨平台的資源樣式在 `META-INF/native-image/diw.server/diw-server-platforms`。
-  - 每個系統都先以 jar、再以原生執行檔啟動證明器，`/healthz` 回 200（UltraHonk 已載入）才算通過；失敗時印出的 log 會濾掉配對連結與 QR Code。打 `v*` 標籤時附加到 `ci` 建立的 Release。
+  - 每個系統都先以 jar、再以原生執行檔啟動證明器，`/healthz` 回 200 且 `/info` 的原生後端同時有 UltraHonk 與 TLSNotary 才算通過；失敗時印出的 log 會濾掉配對連結與 QR Code。打 `v*` 標籤時附加到 `ci` 建立的 Release。
   - 傳統 Windows 主控台不顯示 ANSI 色彩，沒有 `WT_SESSION`（Windows Terminal）時改把 QR Code 寫成資料目錄中的 `pairing-code.svg` 並印出路徑（不放共用的暫存目錄），結束時刪除。
 
 ### 3.11 OpenID4VP 轉送信箱（`oid4vp`）

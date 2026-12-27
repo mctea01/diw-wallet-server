@@ -159,7 +159,7 @@ DIW_PLAY_INTEGRITY_UPSTREAM=https://<開啟公開模式的服務端>
 
 ### 4.12 臨時證明器（`diw-server prover`）
 
-不是 `features` 的值，而是一個指令：不需設定檔與權杖，在家用電腦執行後印出一次性的 QR Code，錢包掃描即可在同一個內網使用證明器；關閉程式即結束。下載與執行見 [deploy.md](deploy.md) 第 9 節。
+不是 `features` 的值，而是一個指令：不需設定檔與權杖，在家用電腦執行後印出一次性的 QR Code，錢包掃描即可在同一個內網使用 zkPassport 與 zkPDF 證明器及 zkTLS 查驗主機（一次配對全部適用）；關閉程式即結束。下載與執行見 [deploy.md](deploy.md) 第 9 節。
 
 ## 5. 在錢包設定服務端
 

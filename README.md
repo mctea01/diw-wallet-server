@@ -32,7 +32,7 @@
 | `play-integrity` | 替錢包解開 Play Integrity 權杖，供 zkPassport 人臉比對的平台完整性等級 |
 | `oid4vp` | 手機當查驗方做線上查驗時的轉送信箱 |
 | `zkpassport`、`zkpdf` | 只替自己的錢包產生 zkPassport 與 zkPDF 證明（建議另一台） |
-| `diw-server prover` | 不需設定的臨時證明器，在家用電腦以 QR Code 配對 |
+| `diw-server prover` | 不需設定的臨時證明器（zkPassport、zkPDF 證明與 zkTLS 查驗），在家用電腦以 QR Code 配對 |
 
 ## 快速開始
 
