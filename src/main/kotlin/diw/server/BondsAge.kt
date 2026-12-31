@@ -17,6 +17,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
@@ -63,12 +64,18 @@ class BondsAge(
         @Volatile var pkg: String? = null
         /** The proof profile of the posted package, once one came. */
         @Volatile var profile: OpenAcProfile? = null
-        /** SHA-256 of the package that answered, to recognise it when the holder posts it again. */
-        @Volatile var digest: ByteArray? = null
+        /** The package that answered; guarded by this session's lock. */
+        internal var attempt: Attempt? = null
         /** Holders' posts waiting for a relaying creator's verdict; guarded by this session's lock. */
         var waiting = 0
         val verdict = CompletableDeferred<BondsAgeVerdict>()
         val deadline: Instant get() = request.expiresAt + GRACE
+    }
+
+    /** A package taken for a session, known by its SHA-256 when the holder posts it again. */
+    internal class Attempt(val digest: ByteArray) {
+        /** What the check here answered, a failed one included; unused when the session's creator decides. */
+        val outcome = CompletableDeferred<Pair<HttpStatusCode, BondsAgeVerdict>>()
     }
 
     sealed interface Created {
@@ -134,64 +141,74 @@ class BondsAge(
         val s = sessions[id]?.takeIf { Clock.System.now() <= it.deadline }
             ?: return HttpStatusCode.Gone to failed("查驗請求不存在或已過期")
         val digest = MessageDigest.getInstance("SHA-256").digest(body.encodeToByteArray())
-        if (s.digest?.contentEquals(digest) == true) return repeated(s, body)
+        synchronized(s) { s.attempt?.takeIf { it.digest.contentEquals(digest) } }?.let { return repeated(s, it, body) }
         if (!s.request.isFresh(Clock.System.now())) return HttpStatusCode.Gone to failed("查驗請求已過期")
         val pkg = runCatching { BondsAgePackage.parse(body, s.request) }.getOrNull()
             ?: return HttpStatusCode.BadRequest to failed("證明回應缺少必要欄位")
         val conflict = HttpStatusCode.Conflict to failed("這個查驗請求已收到證明")
-        if (s.relay) {
-            if (!claim(s, body, digest)) return conflict
-            s.profile = pkg.profile
-            return relayed(s, body)
+        val engine = if (s.relay) null else engine() ?: return HttpStatusCode.ServiceUnavailable to failed("查驗端沒有零知識驗證引擎")
+        val mine = Attempt(digest)
+        // The same package posted twice at once: one of them claims the session, the other shares its answer.
+        val taken = synchronized(s) {
+            if (s.attempt == null) {
+                s.attempt = mine
+                s.pkg = if (s.relay) body else ANSWERED
+                s.profile = pkg.profile
+            }
+            s.attempt!!
         }
-        val engine = engine() ?: return HttpStatusCode.ServiceUnavailable to failed("查驗端沒有零知識驗證引擎")
+        if (!taken.digest.contentEquals(digest)) return conflict
+        if (taken !== mine || engine == null) return repeated(s, taken, body)
+        val answer = try {
+            verified(pkg, engine)
+        } catch (e: Throwable) {
+            reopen(s)
+            mine.outcome.complete(BACKEND_FAILED)
+            throw e
+        }
+        if (answer.first == HttpStatusCode.OK) s.verdict.complete(answer.second) else reopen(s)
+        mine.outcome.complete(answer)
+        return answer
+    }
+
+    /** Checks [pkg] here; anything but OK says nothing about the proof, and the holder may post again. */
+    private suspend fun verified(pkg: BondsAgePackage, engine: OpenAcAgeVerifier): Pair<HttpStatusCode, BondsAgeVerdict> {
         // Each check loads the 432 MB Prepare verifying key; a second holder retries rather than doubling memory.
         if (!verifying.tryAcquire()) return HttpStatusCode.ServiceUnavailable to failed("查驗端忙碌中，請稍後再試")
-        try {
-            if (!claim(s, ANSWERED, digest)) return conflict
-            s.profile = pkg.profile
-            val verdict = try {
-                BondsAgeVerifier.verify(pkg, engine, resolver, didTrust, TrustTier.T2).verdict()
-            } catch (_: Exception) {
-                // The engine failed, not the proof: the holder may post again.
-                synchronized(s) {
-                    s.pkg = null
-                    s.profile = null
-                    s.digest = null
-                }
-                return HttpStatusCode.BadGateway to failed("驗證後端發生錯誤")
-            }
-            s.verdict.complete(verdict)
-            return HttpStatusCode.OK to verdict
+        return try {
+            HttpStatusCode.OK to BondsAgeVerifier.verify(pkg, engine, resolver, didTrust, TrustTier.T2).verdict()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            BACKEND_FAILED
         } finally {
             verifying.release()
         }
     }
 
-    /** Marks [s] as answered with [value] (the package for a relay); false when a package already came. */
-    private fun claim(s: Session, value: String, digest: ByteArray): Boolean = synchronized(s) {
-        if (s.pkg != null) false else { s.pkg = value; s.digest = digest; true }
+    /** Lets [s] take a package again after a check that could not be made. */
+    private fun reopen(s: Session) = synchronized(s) {
+        s.attempt = null
+        s.pkg = null
+        s.profile = null
     }
 
-    /** The package [s] already took, posted again: its verdict, or the wait for it. */
-    private suspend fun repeated(s: Session, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
-        if (s.verdict.isCompleted) return HttpStatusCode.OK to s.verdict.await()
-        return if (s.relay) relayed(s, body) else decided(s)
+    /** The answer to the package [s] took as [attempt], for each post of it: known already, or waited for. */
+    private suspend fun repeated(s: Session, attempt: Attempt, body: String): Pair<HttpStatusCode, BondsAgeVerdict> = when {
+        !s.relay -> withTimeoutOrNull(RELAY_WAIT) { attempt.outcome.await() } ?: UNDECIDED
+        s.verdict.isCompleted -> HttpStatusCode.OK to s.verdict.await()
+        else -> relayed(s, body)
     }
 
     /** Offers [body] to the creator until it decides; once no holder waits any more it can neither fetch it nor decide. */
     private suspend fun relayed(s: Session, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
         synchronized(s) { s.waiting++; s.pkg = body }
         try {
-            return decided(s)
+            return withTimeoutOrNull(RELAY_WAIT) { s.verdict.await() }?.let { HttpStatusCode.OK to it } ?: UNDECIDED
         } finally {
             synchronized(s) { if (--s.waiting == 0) s.pkg = ANSWERED }
         }
     }
-
-    private suspend fun decided(s: Session): Pair<HttpStatusCode, BondsAgeVerdict> =
-        withTimeoutOrNull(RELAY_WAIT) { s.verdict.await() }?.let { HttpStatusCode.OK to it }
-            ?: (HttpStatusCode.GatewayTimeout to failed("查驗方沒有在時限內回覆"))
 
     /** The verdict the relaying creator reached on its own device; false when the session has none waiting. */
     fun decide(s: Session, verdict: BondsAgeVerdict): Boolean =
@@ -199,14 +216,15 @@ class BondsAge(
 
     private fun token(bytes: Int): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(bytes).also(random::nextBytes))
 
-    private fun failed(reason: String) = BondsAgeVerdict("failed", false, reason, null, null)
-
     companion object {
         /** Shown to the session's creator when the holder answered with Bonds' older proof. */
         const val LEGACY_NOTICE = "對方用的是舊版（Bonds 相容，zkID 5.0.0）證明；本錢包與服務端已改用新版（zkID 6.0.0）"
         val RELAY_WAIT = 75.seconds
         val GRACE = 60.seconds
         private const val ANSWERED = ""
+        private fun failed(reason: String) = BondsAgeVerdict("failed", false, reason, null, null)
+        private val BACKEND_FAILED = HttpStatusCode.BadGateway to failed("驗證後端發生錯誤")
+        private val UNDECIDED = HttpStatusCode.GatewayTimeout to failed("查驗方沒有在時限內回覆")
     }
 }
 
