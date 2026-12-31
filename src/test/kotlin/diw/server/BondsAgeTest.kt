@@ -20,6 +20,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -113,6 +114,51 @@ class BondsAgeTest {
         assertEquals(HttpStatusCode.Conflict, client.post(verdictUrl) { setBody(answer.encode()) }.status)
         assertNull(Json.parseToJsonElement(client.get(status).bodyAsText()).jsonObject["package"], "an answered package is dropped")
         }
+    }
+
+    @Test
+    fun theSamePackagePostedAgainGetsTheSameVerdict() = testApplication {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val slow = object : OpenAcAgeVerifier {
+            override suspend fun verify(check: OpenAcAgeCheck): ZkResult<Boolean> {
+                started.complete(Unit)
+                finish.await()
+                return fake.verify(check)
+            }
+        }
+        application { module(server(slow)) }
+        val request = request(client.session("selfIssued", "server").second!!)
+        val body = pkg(request, issuerDid()).encode()
+        coroutineScope {
+            val first = async { client.answer(request, body) }
+            started.await()
+            // The holder lost the connection and asks again while the check still runs.
+            val again = async { client.answer(request, body) }
+            assertEquals(HttpStatusCode.ServiceUnavailable, client.answer(request, pkg(request, issuerDid()).encode()).status)
+            finish.complete(Unit)
+            for (r in listOf(first.await(), again.await(), client.answer(request, body))) {
+                assertEquals(HttpStatusCode.OK, r.status)
+                assertTrue(BondsAgeVerdict.parse(r.bodyAsText())!!.accepted)
+            }
+        }
+        assertEquals(1, seen.size, "checked once")
+        assertEquals(HttpStatusCode.Conflict, client.answer(request, pkg(request, issuerDid()).encode()).status)
+
+        // Relayed: both posts wait for the creator, and a later one still reads the verdict.
+        val s = client.session("selfIssued", "relay").second!!
+        val relayed = request(s)
+        val relayedBody = pkg(relayed, issuerDid()).encode()
+        val status = "/api/zkp/sessions/${s.text("sessionId")}?token=${s.text("token")}"
+        val answer = BondsAgeVerdict("accepted", true, null, 20, 4321)
+        coroutineScope {
+            val posts = List(2) { async { client.answer(relayed, relayedBody) } }
+            while ("\"package\"" !in client.get(status).bodyAsText()) delay(50)
+            assertEquals(HttpStatusCode.OK, client.post(status.replace("?", "/verdict?")) { setBody(answer.encode()) }.status)
+            posts.forEach { assertEquals(answer, BondsAgeVerdict.parse(it.await().bodyAsText())) }
+        }
+        assertEquals(answer, BondsAgeVerdict.parse(client.answer(relayed, relayedBody).bodyAsText()))
+        assertNull(Json.parseToJsonElement(client.get(status).bodyAsText()).jsonObject["package"])
     }
 
     @Test

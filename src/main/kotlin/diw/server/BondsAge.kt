@@ -48,7 +48,8 @@ data class BondsAgeLimits(
  * "server" mode [engine] checks the proofs here, one at a time; a government card's issuer must be at T2 or better in
  * [didTrust]. A request names the newest package version the checking side accepts (z): the relaying wallet's own in
  * relay mode, the newest profile whose keys are installed here in server mode. Package version 1 (Bonds' zkID 5.0.0)
- * is always accepted and noted. Sessions live in memory only and nothing is logged.
+ * is always accepted and noted. A holder whose connection dropped may post the same package again and gets the same
+ * verdict; another package is refused. Sessions live in memory only and nothing is logged.
  */
 class BondsAge(
     private val publicUrl: String,
@@ -62,6 +63,10 @@ class BondsAge(
         @Volatile var pkg: String? = null
         /** The proof profile of the posted package, once one came. */
         @Volatile var profile: OpenAcProfile? = null
+        /** SHA-256 of the package that answered, to recognise it when the holder posts it again. */
+        @Volatile var digest: ByteArray? = null
+        /** Holders' posts waiting for a relaying creator's verdict; guarded by this session's lock. */
+        var waiting = 0
         val verdict = CompletableDeferred<BondsAgeVerdict>()
         val deadline: Instant get() = request.expiresAt + GRACE
     }
@@ -128,34 +133,32 @@ class BondsAge(
     suspend fun respond(id: String, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
         val s = sessions[id]?.takeIf { Clock.System.now() <= it.deadline }
             ?: return HttpStatusCode.Gone to failed("查驗請求不存在或已過期")
+        val digest = MessageDigest.getInstance("SHA-256").digest(body.encodeToByteArray())
+        if (s.digest?.contentEquals(digest) == true) return repeated(s, body)
         if (!s.request.isFresh(Clock.System.now())) return HttpStatusCode.Gone to failed("查驗請求已過期")
         val pkg = runCatching { BondsAgePackage.parse(body, s.request) }.getOrNull()
             ?: return HttpStatusCode.BadRequest to failed("證明回應缺少必要欄位")
         val conflict = HttpStatusCode.Conflict to failed("這個查驗請求已收到證明")
         if (s.relay) {
-            if (!claim(s, body)) return conflict
+            if (!claim(s, body, digest)) return conflict
             s.profile = pkg.profile
-            try {
-                val verdict = withTimeoutOrNull(RELAY_WAIT) { s.verdict.await() }
-                    ?: return HttpStatusCode.GatewayTimeout to failed("查驗方沒有在時限內回覆")
-                return HttpStatusCode.OK to verdict
-            } finally {
-                // Answered or abandoned: the creator can no longer fetch it or decide.
-                s.pkg = ANSWERED
-            }
+            return relayed(s, body)
         }
         val engine = engine() ?: return HttpStatusCode.ServiceUnavailable to failed("查驗端沒有零知識驗證引擎")
         // Each check loads the 432 MB Prepare verifying key; a second holder retries rather than doubling memory.
         if (!verifying.tryAcquire()) return HttpStatusCode.ServiceUnavailable to failed("查驗端忙碌中，請稍後再試")
         try {
-            if (!claim(s, ANSWERED)) return conflict
+            if (!claim(s, ANSWERED, digest)) return conflict
             s.profile = pkg.profile
             val verdict = try {
                 BondsAgeVerifier.verify(pkg, engine, resolver, didTrust, TrustTier.T2).verdict()
             } catch (_: Exception) {
                 // The engine failed, not the proof: the holder may post again.
-                s.pkg = null
-                s.profile = null
+                synchronized(s) {
+                    s.pkg = null
+                    s.profile = null
+                    s.digest = null
+                }
                 return HttpStatusCode.BadGateway to failed("驗證後端發生錯誤")
             }
             s.verdict.complete(verdict)
@@ -166,9 +169,29 @@ class BondsAge(
     }
 
     /** Marks [s] as answered with [value] (the package for a relay); false when a package already came. */
-    private fun claim(s: Session, value: String): Boolean = synchronized(s) {
-        if (s.pkg != null) false else { s.pkg = value; true }
+    private fun claim(s: Session, value: String, digest: ByteArray): Boolean = synchronized(s) {
+        if (s.pkg != null) false else { s.pkg = value; s.digest = digest; true }
     }
+
+    /** The package [s] already took, posted again: its verdict, or the wait for it. */
+    private suspend fun repeated(s: Session, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
+        if (s.verdict.isCompleted) return HttpStatusCode.OK to s.verdict.await()
+        return if (s.relay) relayed(s, body) else decided(s)
+    }
+
+    /** Offers [body] to the creator until it decides; once no holder waits any more it can neither fetch it nor decide. */
+    private suspend fun relayed(s: Session, body: String): Pair<HttpStatusCode, BondsAgeVerdict> {
+        synchronized(s) { s.waiting++; s.pkg = body }
+        try {
+            return decided(s)
+        } finally {
+            synchronized(s) { if (--s.waiting == 0) s.pkg = ANSWERED }
+        }
+    }
+
+    private suspend fun decided(s: Session): Pair<HttpStatusCode, BondsAgeVerdict> =
+        withTimeoutOrNull(RELAY_WAIT) { s.verdict.await() }?.let { HttpStatusCode.OK to it }
+            ?: (HttpStatusCode.GatewayTimeout to failed("查驗方沒有在時限內回覆"))
 
     /** The verdict the relaying creator reached on its own device; false when the session has none waiting. */
     fun decide(s: Session, verdict: BondsAgeVerdict): Boolean =

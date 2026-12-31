@@ -1,6 +1,6 @@
 # 服務端現況
 
-最後更新：2026-12-27（臨時證明器也支援 zkPDF 與 zkTLS）。
+最後更新：2026-12-31（年齡查驗：持有人連線中斷後重送同一份證明，得到原本的判定）。
 
 性質：現行。這一頁是服務端狀態的唯一來源：做到哪裡、還缺什麼、哪些等實機驗收。其他文件不記錄進度；變更經過看 git 紀錄。錢包的狀態見錢包 repo 的 [docs/STATUS.md](https://github.com/mctea01/my-Bonds-fork-android/blob/main/docs/STATUS.md)。
 
