@@ -5,6 +5,7 @@ import diw.wallet.core.profile.bonds.BondsAgePackage
 import diw.wallet.core.profile.bonds.BondsAgeRequest
 import diw.wallet.core.profile.bonds.BondsAgeVerdict
 import diw.wallet.core.profile.bonds.BondsAgeVerifier
+import diw.wallet.core.profile.bonds.BondsCredentialSource
 import diw.wallet.core.zk.OpenAcAgeCheck
 import diw.wallet.core.zk.OpenAcAgeVerifier
 import diw.wallet.core.zk.OpenAcProfile
@@ -20,9 +21,16 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -36,6 +44,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /** The Bonds-compatible age verifier: relay round trip, server verification, limits and the trust rule. */
 class BondsAgeTest {
@@ -113,6 +122,102 @@ class BondsAgeTest {
         assertEquals(HttpStatusCode.Conflict, client.post(verdictUrl) { setBody(answer.encode()) }.status)
         assertNull(Json.parseToJsonElement(client.get(status).bodyAsText()).jsonObject["package"], "an answered package is dropped")
         }
+    }
+
+    @Test
+    fun theSamePackagePostedAgainGetsTheSameVerdict() = testApplication {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val slow = object : OpenAcAgeVerifier {
+            override suspend fun verify(check: OpenAcAgeCheck): ZkResult<Boolean> {
+                started.complete(Unit)
+                finish.await()
+                return fake.verify(check)
+            }
+        }
+        application { module(server(slow)) }
+        val request = request(client.session("selfIssued", "server").second!!)
+        val body = pkg(request, issuerDid()).encode()
+        coroutineScope {
+            val first = async { client.answer(request, body) }
+            started.await()
+            // The holder lost the connection and asks again while the check still runs.
+            val again = async { client.answer(request, body) }
+            assertEquals(HttpStatusCode.Conflict, client.answer(request, pkg(request, issuerDid()).encode()).status)
+            finish.complete(Unit)
+            for (r in listOf(first.await(), again.await(), client.answer(request, body))) {
+                assertEquals(HttpStatusCode.OK, r.status)
+                assertTrue(BondsAgeVerdict.parse(r.bodyAsText())!!.accepted)
+            }
+        }
+        assertEquals(1, seen.size, "checked once")
+        assertEquals(HttpStatusCode.Conflict, client.answer(request, pkg(request, issuerDid()).encode()).status)
+
+        // Relayed: both posts wait for the creator, and a later one still reads the verdict.
+        val s = client.session("selfIssued", "relay").second!!
+        val relayed = request(s)
+        val relayedBody = pkg(relayed, issuerDid()).encode()
+        val status = "/api/zkp/sessions/${s.text("sessionId")}?token=${s.text("token")}"
+        val answer = BondsAgeVerdict("accepted", true, null, 20, 4321)
+        coroutineScope {
+            val posts = List(2) { async { client.answer(relayed, relayedBody) } }
+            while ("\"package\"" !in client.get(status).bodyAsText()) delay(50)
+            assertEquals(HttpStatusCode.OK, client.post(status.replace("?", "/verdict?")) { setBody(answer.encode()) }.status)
+            posts.forEach { assertEquals(answer, BondsAgeVerdict.parse(it.await().bodyAsText())) }
+        }
+        assertEquals(answer, BondsAgeVerdict.parse(client.answer(relayed, relayedBody).bodyAsText()))
+        assertNull(Json.parseToJsonElement(client.get(status).bodyAsText()).jsonObject["package"])
+    }
+
+    /** A check that breaks down answers every post of the package at once and lets the session take another. */
+    @Test
+    fun aFailedCheckAnswersEveryWaitingPost() = testApplication {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var broken = true
+        val engine = object : OpenAcAgeVerifier {
+            override suspend fun verify(check: OpenAcAgeCheck): ZkResult<Boolean> {
+                if (!broken) return fake.verify(check)
+                started.complete(Unit)
+                finish.await()
+                throw IllegalStateException("backend down")
+            }
+        }
+        application { module(server(engine)) }
+        val request = request(client.session("selfIssued", "server").second!!)
+        val body = pkg(request, issuerDid()).encode()
+        withTimeout(30.seconds) {
+            coroutineScope {
+                val first = async { client.answer(request, body) }
+                started.await()
+                val again = async(start = CoroutineStart.UNDISPATCHED) { client.answer(request, body) }
+                delay(300)
+                finish.complete(Unit)
+                assertEquals(HttpStatusCode.BadGateway, first.await().status)
+                assertEquals(HttpStatusCode.BadGateway, again.await().status)
+            }
+        }
+        broken = false
+        assertTrue(BondsAgeVerdict.parse(client.answer(request, body).bodyAsText())!!.accepted)
+    }
+
+    /** Identical posts racing for a session share one answer: none is refused, and the proof is checked once. */
+    @Test
+    fun identicalPostsAtOnceShareOneAnswer() = runBlocking<Unit> {
+        val engine = object : OpenAcAgeVerifier {
+            override suspend fun verify(check: OpenAcAgeCheck): ZkResult<Boolean> {
+                delay(20)
+                return fake.verify(check)
+            }
+        }
+        val service = server(engine).bondsAge!!
+        repeat(20) { round ->
+            val session = (service.create(BondsCredentialSource.SELF_ISSUED, 20, "test", false, "address $round") as BondsAge.Created.Ok).session
+            val body = pkg(session.request, issuerDid()).encode()
+            val answers = withContext(Dispatchers.Default) { List(8) { async { service.respond(session.id, body) } }.awaitAll() }
+            assertTrue(answers.all { it.first == HttpStatusCode.OK && it.second.accepted }, answers.toString())
+        }
+        assertEquals(20, seen.size)
     }
 
     @Test
